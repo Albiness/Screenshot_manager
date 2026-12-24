@@ -282,11 +282,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final file = File(item.filePath);
-      if (!await file.exists()) return;
+      if (!mounted || !await file.exists()) return;
 
       final result = await _ocrService.recognize(file);
+      // Окно закрыли во время распознавания: база уже закрыта.
+      if (!mounted) return;
       if (!result.succeeded) {
-        if (mounted) _showMessage('OCR не сработал: ${result.error}');
+        _showMessage('OCR не сработал: ${result.error}');
         return;
       }
 
