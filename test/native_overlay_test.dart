@@ -18,6 +18,12 @@ void main() {
     );
   });
 
+  test('повреждённая DLL оверлея пересобирается', () async {
+    await File(native.paths.dllPath).writeAsString('broken');
+    expect(await native.runAppScript(), 'ok');
+    expect(await File(native.paths.dllPath).length(), greaterThan(10000));
+  });
+
   test('процесс съёмки завершается вместе с приложением', () async {
     // Вместо приложения — процесс-пустышка, который тест сам и завершает.
     final parent = await Process.start('powershell.exe', <String>[

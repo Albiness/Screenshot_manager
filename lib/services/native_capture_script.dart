@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -26,57 +27,92 @@ class NativeCapturePaths {
 class NativeCapture {
   NativeCapture._();
 
-  static NativeCapturePaths? _paths;
+  static bool _oldVersionsRemoved = false;
 
-  /// Записывает скрипт в папку приложения (один раз) и чистит старые версии.
+  static final String _source = _asciiOnly(_overlaySource);
+  static final String _hash =
+      _fnv1a(_scriptTemplate + _source).toRadixString(16);
+  static final Uint8List _scriptBytes = Uint8List.fromList(<int>[
+    0xEF, 0xBB, 0xBF, //
+    ...utf8.encode(_scriptTemplate.replaceFirst('__CSHARP__', _source)),
+  ]);
+
+  /// Перед каждым запуском сверяет скрипт в папке приложения с эталоном и
+  /// при расхождении заменяет его. Один раз за запуск чистит старые версии.
   /// [supportDirectory] подменяется в тестах, чтобы не трогать данные
   /// пользователя.
   static Future<NativeCapturePaths> ensureInstalled({
     Directory? supportDirectory,
   }) async {
-    final cached = _paths;
-    if (cached != null) return cached;
-
     final support = supportDirectory ?? await getApplicationSupportDirectory();
     final directory = Directory(
       p.join(support.path, 'SmartScreenshotManager', 'native'),
     );
     await directory.create(recursive: true);
 
-    final source = _asciiOnly(_overlaySource);
-    final hash = _fnv1a(_scriptTemplate + source).toRadixString(16);
-    final scriptName = 'ssm_capture_$hash.ps1';
-    final dllName = 'ssm_overlay_$hash.dll';
+    final scriptName = 'ssm_capture_$_hash.ps1';
+    final dllName = 'ssm_overlay_$_hash.dll';
 
     final scriptFile = File(p.join(directory.path, scriptName));
-    if (!await scriptFile.exists()) {
-      final text = _scriptTemplate.replaceFirst('__CSHARP__', source);
-      await scriptFile.writeAsBytes(
-        <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(text)],
-        flush: true,
-      );
+    if (!await _isIntact(scriptFile)) {
+      await _replaceAtomically(scriptFile);
     }
 
+    if (!_oldVersionsRemoved) {
+      _oldVersionsRemoved = true;
+      await _removeOldVersions(directory, <String>{scriptName, dllName});
+    }
+
+    return NativeCapturePaths(
+      scriptPath: scriptFile.path,
+      dllPath: p.join(directory.path, dllName),
+    );
+  }
+
+  static Future<bool> _isIntact(File file) async {
+    try {
+      return listEquals(await file.readAsBytes(), _scriptBytes);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// Пишет рядом и переименовывает: при нехватке места или сбое на диске
+  /// никогда не остаётся наполовину записанный скрипт.
+  static Future<void> _replaceAtomically(File file) async {
+    final temporary = File(
+      '${file.path}.${pid}_${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      await temporary.writeAsBytes(_scriptBytes, flush: true);
+      await temporary.rename(file.path);
+    } catch (_) {
+      try {
+        await temporary.delete();
+      } catch (_) {}
+      // Файл мог только что заменить параллельный запуск.
+      if (!await _isIntact(file)) rethrow;
+    }
+  }
+
+  static Future<void> _removeOldVersions(
+    Directory directory,
+    Set<String> current,
+  ) async {
     try {
       await for (final entity in directory.list()) {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
-        final isNative = (name.startsWith('ssm_capture_') && name.endsWith('.ps1')) ||
+        final isNative = (name.startsWith('ssm_capture_') &&
+                (name.endsWith('.ps1') || name.endsWith('.tmp'))) ||
             (name.startsWith('ssm_overlay_') && name.endsWith('.dll'));
-        if (isNative && name != scriptName && name != dllName) {
+        if (isNative && !current.contains(name)) {
           try {
             await entity.delete();
           } catch (_) {}
         }
       }
     } catch (_) {}
-
-    final paths = NativeCapturePaths(
-      scriptPath: scriptFile.path,
-      dllPath: p.join(directory.path, dllName),
-    );
-    _paths = paths;
-    return paths;
   }
 
   /// В C#-коде кириллица пишется как есть, но в файл попадает как \uXXXX,
