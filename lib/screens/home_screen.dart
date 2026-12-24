@@ -640,7 +640,9 @@ class _HomeScreenState extends State<HomeScreen> {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final showDetails = constraints.maxWidth >= 900;
+                // Меньше минимальной ширины окна (900) с запасом на рамку:
+                // удаление, копирование и OCR есть только в этой панели.
+                final showDetails = constraints.maxWidth >= 840;
 
                 final listPanel = SizedBox(
                   width: showDetails
