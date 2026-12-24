@@ -10,11 +10,11 @@ import 'package:smart_screenshot_manager/services/ocr_service.dart';
 
 import 'support/home_harness.dart';
 
-Future<String> _fail(String path) async => throw StateError('движок недоступен');
-Future<String> _hang(String path) =>
+Future<String> _fail(String path, String temp) async => throw StateError('движок недоступен');
+Future<String> _hang(String path, String temp) =>
     Future<String>.delayed(const Duration(seconds: 5), () => 'поздно');
 
-Future<String> _blockThread(String path) async {
+Future<String> _blockThread(String path, String temp) async {
   final watch = Stopwatch()..start();
   while (watch.elapsedMilliseconds < 600) {}
   return 'готово';
@@ -49,17 +49,66 @@ void main() {
 
   test('маленькие и большие картинки распознаются, временные файлы убраны',
       () async {
-    Set<String> temporary() => Directory.systemTemp
-        .listSync()
-        .map((e) => e.path)
-        .where((path) => path.contains('ssm_ocr_'))
-        .toSet();
-    final before = temporary();
+    final temp = Directory('${root.path}/temp')..createSync();
+    final service = OcrService(temporaryDirectory: temp);
     for (final width in <int>[600, 3000]) {
-      final result = await OcrService().recognize(picture(width, 400));
+      final result = await service.recognize(picture(width, 400));
       expect(result.text, contains('2024'), reason: 'ширина $width');
+      expect(temp.listSync(), isEmpty);
     }
-    expect(temporary().difference(before), isEmpty);
+  });
+
+  group('временный файл', () {
+    test('удаляется после успеха и после ошибки', () async {
+      late File used;
+      final text = await withTemporaryImage(root.path, <int>[1, 2], (file) async {
+        used = file;
+        return '${file.readAsBytesSync()}';
+      });
+      expect(text, '[1, 2]');
+      expect(used.existsSync(), isFalse);
+
+      await expectLater(
+        withTemporaryImage<void>(root.path, <int>[1], (file) async {
+          used = file;
+          throw StateError('сбой OCR');
+        }),
+        throwsStateError,
+      );
+      expect(used.existsSync(), isFalse);
+      expect(root.listSync(), isEmpty);
+    });
+
+    test('уборка не трогает используемый файл и чужие файлы', () async {
+      final service = OcrService(temporaryDirectory: root);
+      File add(String name) => File('${root.path}/$name')..writeAsStringSync('x');
+      final leftovers = <File>[add('ssm_ocr_1.png'), add('ssm_ocr_1798146669875261.png')];
+      final foreign = <File>[
+        add('ssm_ocr_1.txt'), add('ssm_ocr_notes.png'), add('my_ssm_ocr_1.png'), //
+        add('ssm_text_1.png'), add('photo.png'),
+      ];
+      final folder = Directory('${root.path}/ssm_ocr_2.png')..createSync();
+
+      await withTemporaryImage<void>(root.path, <int>[1, 2, 3], (file) async {
+        await service.removeLeftovers();
+        expect(file.readAsBytesSync(), <int>[1, 2, 3]);
+      });
+
+      expect(leftovers.where((file) => file.existsSync()), isEmpty);
+      expect(foreign.where((file) => !file.existsSync()), isEmpty);
+      expect(folder.existsSync(), isTrue);
+    });
+
+    test('недоступная папка не вызывает ошибку', () async {
+      await OcrService(temporaryDirectory: Directory('${root.path}/no'))
+          .removeLeftovers();
+    });
+
+    testWidgets('уборка выполняется один раз при старте', (tester) async {
+      await withHome(tester, body: (home) async {
+        expect(home.ocr.cleanups, 1);
+      });
+    });
   });
 
   test('ошибка распознавания возвращается из изолята', () async {

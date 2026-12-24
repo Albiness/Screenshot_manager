@@ -86,6 +86,10 @@ class FakeCapture extends ScreenshotService {
 class FakeOcr extends OcrService {
   Future<OcrReadResult> Function() answer =
       () async => const OcrReadResult(text: 'распознано');
+  int cleanups = 0;
+
+  @override
+  Future<void> removeLeftovers() async => cleanups++;
 
   @override
   Future<OcrReadResult> recognize(File imageFile) => answer();

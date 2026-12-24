@@ -86,6 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Компиляция нативного оверлея в фоне: первая съёмка не будет тормозить.
     unawaited(_screenshotService.warmUp());
+    unawaited(_ocrService.removeLeftovers());
 
     try {
       final errors = await _hotkeyService.register(
