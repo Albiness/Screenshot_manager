@@ -168,6 +168,35 @@ Test-Path $path
     expect(output, endsWith('False'));
   });
 
+  test('второй монитор слева и сверху: область вырезается без сдвига',
+      () async {
+    // Имитация: у такого монитора отрицательные координаты.
+    final output = await native.run(r'''
+$image = New-Image 800 600
+$image.SetPixel(120, 130, [Drawing.Color]::Red)
+$form = New-Object Ssm.OverlayForm $image, (New-Object Drawing.Rectangle -1920, -300, 800, 600), $false
+[void]$form.Handle
+"$($form.Left),$($form.Top)"
+Drag $form 100 100 300 250
+Call $form 'Finish' @($false)
+$result = $form.ResultBitmap
+"$($result.Width)x$($result.Height) $($result.GetPixel(20, 30).Name)"
+''');
+    expect(output.split(RegExp(r'\r?\n')), <String>[
+      '-1920,-300', '200x150 ffff0000', //
+    ]);
+  });
+
+  test('Esc отменяет выделение', () async {
+    final output = await native.run(r'''
+$form = New-Overlay 800 600
+Drag $form 100 100 400 400
+Call $form 'OnKeyDown' @((New-Object Windows.Forms.KeyEventArgs ([Windows.Forms.Keys]::Escape)))
+"$($null -eq $form.ResultBitmap) $($form.IsDisposed)"
+''');
+    expect(output, startsWith('True'));
+  });
+
   test('повреждённая DLL оверлея пересобирается', () async {
     await File(native.paths.dllPath).writeAsString('broken');
     expect(await native.runAppScript(), 'ok');
