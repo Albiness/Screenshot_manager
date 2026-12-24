@@ -29,11 +29,15 @@ class NativeCapture {
   static NativeCapturePaths? _paths;
 
   /// Записывает скрипт в папку приложения (один раз) и чистит старые версии.
-  static Future<NativeCapturePaths> ensureInstalled() async {
+  /// [supportDirectory] подменяется в тестах, чтобы не трогать данные
+  /// пользователя.
+  static Future<NativeCapturePaths> ensureInstalled({
+    Directory? supportDirectory,
+  }) async {
     final cached = _paths;
     if (cached != null) return cached;
 
-    final support = await getApplicationSupportDirectory();
+    final support = supportDirectory ?? await getApplicationSupportDirectory();
     final directory = Directory(
       p.join(support.path, 'SmartScreenshotManager', 'native'),
     );
@@ -100,8 +104,8 @@ class NativeCapture {
 
   // ---------------------------------------------------------------------------
   // PowerShell-обёртка. Параметры приходят через переменные окружения
-  // (SSM_MODE, SSM_OUT, SSM_COPY, SSM_RESULT, SSM_DLL), поэтому пути с
-  // кириллицей/пробелами/кавычками ничего не ломают.
+  // (SSM_MODE, SSM_OUT, SSM_COPY, SSM_RESULT, SSM_DLL, SSM_PARENT), поэтому
+  // пути с кириллицей/пробелами/кавычками ничего не ломают.
   // ---------------------------------------------------------------------------
   static const String _scriptTemplate = r'''
 $ErrorActionPreference = 'Stop'
@@ -138,6 +142,8 @@ __CSHARP__
     }
   }
 
+  [Ssm.ParentWatch]::Start($env:SSM_PARENT)
+
   $mode = $env:SSM_MODE
   if ($mode -eq 'warm') {
     $result = 'ok'
@@ -158,6 +164,7 @@ __CSHARP__
   static const String _overlaySource = r'''
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -212,6 +219,49 @@ namespace Ssm
                 if (fgThread != 0 && fgThread != cur) attached = AttachThreadInput(cur, fgThread, true);
                 SetForegroundWindow(hwnd);
                 if (attached) AttachThreadInput(cur, fgThread, false);
+            }
+            catch (Exception) { }
+        }
+    }
+
+    // Процесс съёмки не должен пережить приложение: если оно закрылось или
+    // упало, оверлей больше некому обслуживать.
+    public static class ParentWatch
+    {
+        public static void Start(string parentId)
+        {
+            int id;
+            if (!int.TryParse(parentId, out id)) return;
+            Process parent;
+            try { parent = Process.GetProcessById(id); }
+            catch (ArgumentException) { Stop(); return; }
+
+            Thread t = new Thread(delegate()
+            {
+                try { parent.WaitForExit(); }
+                catch (Exception) { return; }
+                Stop();
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static void Stop()
+        {
+            Process.GetCurrentProcess().Kill();
+        }
+    }
+
+    // Сообщает приложению через stdout, что идёт работа человека: на это время
+    // ограничение по времени снимается.
+    public static class Signal
+    {
+        public static void Send(string name)
+        {
+            try
+            {
+                Console.Out.WriteLine("ssm:" + name);
+                Console.Out.Flush();
             }
             catch (Exception) { }
         }
@@ -290,7 +340,9 @@ namespace Ssm
                 bool forceCopy = false;
                 using (OverlayForm form = new OverlayForm(shot, bounds, textMode))
                 {
+                    form.Shown += delegate { Signal.Send("overlay-open"); };
                     Application.Run(form);
+                    Signal.Send("overlay-closed");
                     result = form.ResultBitmap;
                     forceCopy = form.ForceCopy;
                 }

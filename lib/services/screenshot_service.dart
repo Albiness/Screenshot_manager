@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -49,14 +50,58 @@ class _NativeResult {
   bool get cancelled => status == 'cancel';
 }
 
+typedef NativeProcessStarter = Future<Process> Function(
+  String executable,
+  List<String> arguments,
+  Map<String, String> environment,
+);
+
+Future<Process> _startProcess(
+  String executable,
+  List<String> arguments,
+  Map<String, String> environment,
+) {
+  return Process.start(
+    executable,
+    arguments,
+    environment: environment,
+    includeParentEnvironment: true,
+    runInShell: false,
+  );
+}
+
 /// Захват экрана на Windows. Снимок и выбор области делает отдельный процесс
 /// (см. native_capture_script.dart), а Flutter-окно только прячется на время
 /// съёмки — никаких fullscreen-переключений и тяжёлой работы с PNG в UI.
 class ScreenshotService {
+  /// Параметры нужны тестам: они подменяют процесс съёмки и папки.
+  ScreenshotService({
+    NativeProcessStarter startProcess = _startProcess,
+    Duration processTimeout = const Duration(minutes: 3),
+    Future<Directory> Function() documentsDirectory =
+        getApplicationDocumentsDirectory,
+    Future<Directory> Function() temporaryDirectory = getTemporaryDirectory,
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  })  : _start = startProcess,
+        _processTimeout = processTimeout,
+        _documentsDirectory = documentsDirectory,
+        _temporaryDirectory = temporaryDirectory,
+        _supportDirectory = supportDirectory;
+
+  final NativeProcessStarter _start;
+
+  /// Ограничивает запуск процесса и сохранение, но не работу человека
+  /// в редакторе.
+  final Duration _processTimeout;
+  final Future<Directory> Function() _documentsDirectory;
+  final Future<Directory> Function() _temporaryDirectory;
+  final Future<Directory> Function() _supportDirectory;
+
   String? lastError;
 
   Future<Directory> getScreenshotDirectory() async {
-    final documentsDirectory = await getApplicationDocumentsDirectory();
+    final documentsDirectory = await _documentsDirectory();
     final directory = Directory(
       p.join(documentsDirectory.path, 'SmartScreenshotManager', 'screenshots'),
     );
@@ -195,9 +240,10 @@ class ScreenshotService {
     required String mode,
     String? target,
     bool copy = false,
-    Duration timeout = const Duration(minutes: 3),
+    Duration? timeout,
   }) async {
-    final temp = await getTemporaryDirectory();
+    final limit = timeout ?? _processTimeout;
+    final temp = await _temporaryDirectory();
     final resultFile = File(
       p.join(
         temp.path,
@@ -206,9 +252,11 @@ class ScreenshotService {
     );
 
     try {
-      final paths = await NativeCapture.ensureInstalled();
+      final paths = await NativeCapture.ensureInstalled(
+        supportDirectory: await _supportDirectory(),
+      );
 
-      final process = await Process.start(
+      final process = await _start(
         'powershell.exe',
         <String>[
           '-NoLogo',
@@ -222,34 +270,52 @@ class ScreenshotService {
           '-File',
           paths.scriptPath,
         ],
-        environment: <String, String>{
+        <String, String>{
           'SSM_MODE': mode,
           'SSM_OUT': target ?? '',
           'SSM_COPY': copy ? '1' : '0',
           'SSM_RESULT': resultFile.path,
           'SSM_DLL': paths.dllPath,
+          'SSM_PARENT': pid.toString(),
         },
-        includeParentEnvironment: true,
-        runInShell: false,
       );
+
+      var timedOut = false;
+      final finished = Completer<int>();
+      Timer? limitTimer;
+      void startLimit() {
+        limitTimer?.cancel();
+        limitTimer = Timer(limit, () {
+          if (finished.isCompleted) return;
+          timedOut = true;
+          process.kill();
+          finished.complete(-1);
+        });
+      }
+
+      startLimit();
+      unawaited(process.exitCode.then((code) {
+        if (!finished.isCompleted) finished.complete(code);
+      }));
 
       // Обязательно вычитываем потоки, иначе процесс может зависнуть на записи.
       final stderrBuffer = StringBuffer();
       final stderrSub = process.stderr
           .transform(systemEncoding.decoder)
           .listen(stderrBuffer.write);
-      unawaited(process.stdout.drain<void>());
+      final stdoutSub = process.stdout
+          .transform(systemEncoding.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        // Пока человек выделяет и рисует, время не ограничено.
+        if (line == 'ssm:overlay-open') limitTimer?.cancel();
+        if (line == 'ssm:overlay-closed' && !finished.isCompleted) startLimit();
+      });
 
-      var timedOut = false;
-      final exitCode = await process.exitCode.timeout(
-        timeout,
-        onTimeout: () {
-          timedOut = true;
-          process.kill();
-          return -1;
-        },
-      );
+      final exitCode = await finished.future;
+      limitTimer?.cancel();
       await stderrSub.cancel();
+      await stdoutSub.cancel();
 
       String? text;
       if (await resultFile.exists()) {
@@ -292,7 +358,7 @@ class ScreenshotService {
   }
 
   Future<File> _newTempFile() async {
-    final directory = await getTemporaryDirectory();
+    final directory = await _temporaryDirectory();
     final stamp = DateFormat('yyyyMMdd_HHmmss_SSS').format(DateTime.now());
     return File(p.join(directory.path, 'ssm_text_$stamp.png'));
   }
