@@ -1,5 +1,9 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_file/open_file.dart';
+import 'package:smart_screenshot_manager/services/ocr_service.dart';
 import 'package:smart_screenshot_manager/services/screenshot_service.dart';
 
 import 'support/home_harness.dart';
@@ -22,6 +26,41 @@ void main() {
         });
       });
     }
+  });
+
+  group('режим «Текст»: временный снимок удаляется', () {
+    for (final (name, answer) in <(String, Future<OcrReadResult> Function())>[
+      ('после распознавания', () async => const OcrReadResult(text: '')),
+      ('при ошибке OCR', () async => const OcrReadResult(text: '', error: 'сбой')),
+      ('при исключении', () async => throw StateError('сбой')),
+    ]) {
+      testWidgets(name, (tester) async {
+        await withHome(tester, body: (home) async {
+          final file = home.addImage('ssm_text_1.png');
+          home.capture.result = CaptureResult.saved(file);
+          home.ocr.answer = () {
+            expect(file.existsSync(), isTrue);
+            return answer();
+          };
+          await home.tap('Текст');
+          expect(file.existsSync(), isFalse);
+        });
+      });
+    }
+
+    testWidgets('если окно закрыли во время распознавания', (tester) async {
+      await withHome(tester, body: (home) async {
+        final file = home.addImage('ssm_text_1.png');
+        final answer = Completer<OcrReadResult>();
+        home.capture.result = CaptureResult.saved(file);
+        home.ocr.answer = () => answer.future;
+        await home.tap('Текст');
+        await tester.pumpWidget(const SizedBox());
+        answer.complete(const OcrReadResult(text: 'поздно'));
+        await home.settle();
+        expect(file.existsSync(), isFalse);
+      });
+    });
   });
 
   group('база недоступна сразу после съёмки', () {

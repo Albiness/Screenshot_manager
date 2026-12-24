@@ -87,6 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // Компиляция нативного оверлея в фоне: первая съёмка не будет тормозить.
     unawaited(_screenshotService.warmUp());
     unawaited(_ocrService.removeLeftovers());
+    unawaited(_screenshotService.removeLeftovers());
 
     try {
       final errors = await _hotkeyService.register(
@@ -183,7 +184,12 @@ class _HomeScreenState extends State<HomeScreen> {
         copyToClipboard: mode != CaptureMode.text && _settings.autoCopy,
         delaySeconds: _settings.delaySeconds,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        if (mode == CaptureMode.text) {
+          await _screenshotService.deleteTemporaryFile(result.file);
+        }
+        return;
+      }
 
       switch (result.status) {
         case CaptureStatus.cancelled:
@@ -212,9 +218,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Режим «текст с экрана»: выделили область — текст сразу в буфере обмена.
   Future<void> _finishTextCapture(File file) async {
-    _showMessage('Распознаю текст…');
-    final result = await _ocrService.recognize(file);
-    await _screenshotService.deleteTemporaryFile(file);
+    final OcrReadResult result;
+    try {
+      _showMessage('Распознаю текст…');
+      result = await _ocrService.recognize(file);
+    } finally {
+      await _screenshotService.deleteTemporaryFile(file);
+    }
     if (!mounted) return;
 
     if (!result.succeeded) {

@@ -157,6 +157,22 @@ foreach ($code in 0x80070070, 0x80070027) {
     expect(output, isNot(contains('GDI+')));
   });
 
+  test('процесс съёмки пишет в файл, который приложение держит открытым',
+      () async {
+    final file = File('${native.root.path}\\held.png')..createSync();
+    final handle = await file.open();
+    try {
+      final output = await native.run(
+        r'[Ssm.Capture]::Deliver((New-Image 40 30), "$env:SSM_ROOT\held.png", $false)',
+      );
+      expect(output, 'ok');
+      expect(file.lengthSync(), greaterThan(50));
+      expect(file.deleteSync, throwsA(isA<FileSystemException>()));
+    } finally {
+      await handle.close();
+    }
+  });
+
   test('неудачная запись не оставляет обрезанный файл', () async {
     final output = await native.run(r'''
 $path = "$env:SSM_ROOT\partial.png"

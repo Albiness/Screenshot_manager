@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'native_capture_script.dart';
+import 'temporary_images.dart';
 
 enum CaptureMode {
   /// Выделение области с редактором (перо, стрелки, мозаика, текст…).
@@ -116,6 +117,16 @@ class ScreenshotService {
 
   String? lastError;
 
+  static final RegExp _temporaryName = RegExp(r'^ssm_text_\d+\.png$');
+
+  /// Временные снимки режима «Текст», которые сейчас используются.
+  final Map<String, RandomAccessFile> _inUse = <String, RandomAccessFile>{};
+
+  /// Удаляет снимки режима «Текст», оставшиеся, если приложение закрыли
+  /// до конца распознавания.
+  Future<void> removeLeftovers() async =>
+      removeLeftoverImages(await _temporaryDirectory(), _temporaryName);
+
   Future<Directory> getScreenshotDirectory() async {
     final documentsDirectory = await _documentsDirectory();
     final directory = Directory(
@@ -190,6 +201,7 @@ class ScreenshotService {
         return CaptureResult.failed(result.detail ?? 'неизвестная ошибка');
       }
       if (!await output.exists() || await output.length() == 0) {
+        await deleteTemporaryFile(output);
         lastError = 'Windows не создала файл снимка.';
         return CaptureResult.failed(lastError!);
       }
@@ -219,6 +231,7 @@ class ScreenshotService {
   Future<void> deleteTemporaryFile(File? file) async {
     if (file == null) return;
     try {
+      await _inUse.remove(file.path)?.close();
       if (await file.exists()) await file.delete();
     } catch (error) {
       debugPrint('Temporary screenshot cleanup failed: $error');
@@ -386,9 +399,22 @@ class ScreenshotService {
     return File(p.join(directory.path, 'screenshot_$stamp.png'));
   }
 
+  /// Создаёт файл и держит его открытым до [deleteTemporaryFile]: удалить его
+  /// в это время нельзя. Открыт он на чтение, чтобы процесс съёмки мог писать.
   Future<File> _newTempFile() async {
     final directory = await _temporaryDirectory();
-    final stamp = DateFormat('yyyyMMdd_HHmmss_SSS').format(DateTime.now());
-    return File(p.join(directory.path, 'ssm_text_$stamp.png'));
+    final file = File(
+      p.join(
+        directory.path,
+        'ssm_text_${DateTime.now().microsecondsSinceEpoch}.png',
+      ),
+    );
+    final created = await file.open(mode: FileMode.write);
+    try {
+      _inUse[file.path] = await file.open();
+    } finally {
+      await created.close();
+    }
+    return file;
   }
 }

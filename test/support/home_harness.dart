@@ -70,6 +70,10 @@ class FakeDatabase extends DatabaseService {
 
 class FakeCapture extends ScreenshotService {
   CaptureResult result = const CaptureResult.cancelled();
+  int cleanups = 0;
+
+  @override
+  Future<void> removeLeftovers() async => cleanups++;
 
   @override
   Future<void> warmUp() async {}

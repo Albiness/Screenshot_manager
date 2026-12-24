@@ -8,6 +8,8 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:platform_ocr/platform_ocr.dart';
 
+import 'temporary_images.dart';
+
 class OcrReadResult {
   const OcrReadResult({required this.text, this.error});
 
@@ -40,21 +42,8 @@ class OcrService {
   ///
   /// Файл, который сейчас распознаётся, держит открытым [withTemporaryImage],
   /// поэтому Windows не даст его удалить.
-  Future<void> removeLeftovers() async {
-    try {
-      await for (final entity in _temporary.list(followLinks: false)) {
-        if (entity is! File) continue;
-        if (!_temporaryName.hasMatch(p.basename(entity.path))) continue;
-        try {
-          await entity.delete();
-        } on FileSystemException {
-          // Используется прямо сейчас.
-        }
-      }
-    } on FileSystemException catch (error) {
-      debugPrint('OCR leftovers cleanup failed: $error');
-    }
-  }
+  Future<void> removeLeftovers() =>
+      removeLeftoverImages(_temporary, _temporaryName);
 
   /// Распознаёт текст. И подготовка картинки, и сам вызов Windows OCR
   /// (он синхронный) идут в отдельном изоляте, поэтому интерфейс не замирает,

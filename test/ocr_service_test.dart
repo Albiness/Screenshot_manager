@@ -107,6 +107,7 @@ void main() {
     testWidgets('уборка выполняется один раз при старте', (tester) async {
       await withHome(tester, body: (home) async {
         expect(home.ocr.cleanups, 1);
+        expect(home.capture.cleanups, 1);
       });
     });
   });

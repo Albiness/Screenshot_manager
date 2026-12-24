@@ -120,6 +120,58 @@ void main() {
     expect(started, isFalse);
   });
 
+  group('временный снимок режима «Текст»', () {
+    List<String> images() => <String>[
+          for (final entity in root.listSync())
+            if (entity.path.endsWith('.png')) entity.uri.pathSegments.last,
+        ];
+
+    test('занят до конца распознавания, затем удаляется', () async {
+      final capture = service((process, env) async => succeed(process, env));
+      final result = await capture.capture(CaptureMode.text);
+      expect(images().single, matches(r'^ssm_text_\d+\.png$'));
+
+      await capture.removeLeftovers(); // уборка не трогает используемый файл
+      expect(await result.file!.readAsBytes(), <int>[1, 2, 3]);
+
+      await capture.deleteTemporaryFile(result.file);
+      expect(images(), isEmpty);
+    });
+
+    test('удаляется при отмене, ошибке, пустом файле и тайм-ауте', () async {
+      for (final (answer, expected) in <(String?, CaptureStatus)>[
+        ('cancel', CaptureStatus.cancelled),
+        ('error:сбой', CaptureStatus.failed),
+        ('ok', CaptureStatus.failed), // процесс ничего не записал
+        (null, CaptureStatus.failed),
+      ]) {
+        final result = await service((process, env) async {
+          if (answer == null) return;
+          File(env['SSM_RESULT']!).writeAsStringSync(answer);
+          process.finish();
+        }).capture(CaptureMode.text);
+        expect(result.status, expected, reason: '$answer');
+        expect(images(), isEmpty, reason: '$answer');
+      }
+    });
+
+    test('уборка удаляет только ssm_text_<цифры>.png', () async {
+      const own = <String>['ssm_text_1.png', 'ssm_text_1798146669875261.png'];
+      const foreign = <String>[
+        'my_ssm_text_1.png', 'photo.png', 'ssm_ocr_1.png', 'ssm_text_1.txt', //
+        'ssm_text_20261224_221530_123.png', 'ssm_text_notes.png',
+      ];
+      for (final name in <String>[...own, ...foreign]) {
+        File('${root.path}/$name').writeAsStringSync('x');
+      }
+      await service((process, env) async {}).removeLeftovers();
+      expect(
+        root.listSync().map((e) => e.uri.pathSegments.last).toSet(),
+        foreign.toSet(),
+      );
+    });
+  });
+
   test('отмена выделения не оставляет файлов', () async {
     final result = await service((process, env) async {
       File(env['SSM_RESULT']!).writeAsStringSync('cancel');
