@@ -80,6 +80,7 @@ trap { [Console]::Error.WriteLine($_.ToString() + $_.ScriptStackTrace); exit 1 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -Path $env:SSM_DLL
+[Ssm.Native]::EnableDpiAwareness()
 $Flags = [Reflection.BindingFlags]'Instance,Static,NonPublic,Public'
 $Overlay = [Ssm.OverlayForm]
 function Set-Field($obj, $name, $value) { $Overlay.GetField($name, $Flags).SetValue($obj, $value) }

@@ -18,6 +18,82 @@ void main() {
     );
   });
 
+  group('панель инструментов', () {
+    // Экран, масштаб, выделение -> проверка всех кнопок.
+    Future<String> check(int w, int h, num scale, String selection) {
+      return native.run('''
+\$form = New-Overlay $w $h
+Set-Field \$form '_s' ([single]$scale)
+Set-Field \$form '_font' (New-Object Drawing.Font 'Segoe UI', ([single](12 * $scale)), ([Drawing.FontStyle]::Regular), ([Drawing.GraphicsUnit]::Pixel))
+Call \$form 'BuildButtons' @()
+Set-Field \$form '_hasSel' \$true
+\$sel = New-Object Drawing.Rectangle $selection
+Set-Field \$form '_sel' \$sel
+Call \$form 'PlaceToolbar' @()
+\$bar = Get-Field \$form '_tbRect'
+\$screen = New-Object Drawing.Rectangle 0, 0, $w, $h
+if (\$form.ClientSize.Width -ne $w) { "client=\$(\$form.ClientSize)" }
+if (-not \$screen.Contains(\$bar)) { "bar outside: \$bar" }
+if (\$bar.IntersectsWith(\$sel)) { 'covers selection' }
+\$rects = @()
+foreach (\$b in (Get-Field \$form '_btns')) {
+  \$type = \$b.GetType()
+  \$kind = \$type.GetField('Kind').GetValue(\$b)
+  if (\$kind -eq 'sep') { continue }
+  \$r = \$type.GetField('R').GetValue(\$b)
+  if (-not \$bar.Contains(\$r)) { "button outside: \$kind \$r" }
+  foreach (\$o in \$rects) { if (\$o.IntersectsWith(\$r)) { "overlap: \$kind" } }
+  \$rects += \$r
+  \$mid = New-Object Drawing.Point (\$r.X + \$r.Width / 2), (\$r.Y + \$r.Height / 2)
+  \$hit = Call \$form 'HitBtn' @(\$mid)
+  if (\$null -eq \$hit -or \$type.GetField('R').GetValue(\$hit) -ne \$r) { "not clickable: \$kind" }
+}
+"rows=\$(@(\$rects | ForEach-Object { \$_.Y } | Sort-Object -Unique).Count)"
+''');
+    }
+
+    test('1280x720 при 150%: все кнопки на экране', () async {
+      expect(await check(1280, 720, 1.5, '100, 100, 400, 300'), 'rows=2');
+      // Снизу места нет: панель уходит вверх и не закрывает выделение.
+      expect(await check(1280, 720, 1.5, '800, 300, 470, 410'), 'rows=2');
+    });
+
+    test('1920x1080 при 200%: все кнопки на экране', () async {
+      expect(await check(1920, 1080, 2, '100, 100, 400, 300'), 'rows=2');
+      expect(await check(1920, 1080, 2, '1200, 500, 700, 570'), 'rows=2');
+    });
+
+    test('где места хватает, остаётся одна строка', () async {
+      for (final (w, h, scale) in <(int, int, num)>[
+        (1366, 768, 1), (1366, 768, 1.25), (1920, 1080, 1.25), (1920, 1080, 1.5), //
+      ]) {
+        expect(await check(w, h, scale, '100, 100, 400, 300'), 'rows=1');
+      }
+    });
+
+    test('выделение почти во весь экран: углы и низ остаются доступны',
+        () async {
+      for (final (w, h, scale) in <(int, int, num)>[
+        (1280, 720, 1.5), (1920, 1080, 2), //
+      ]) {
+        final output = await native.run('''
+\$form = New-Overlay $w $h
+Set-Field \$form '_s' ([single]$scale)
+Set-Field \$form '_font' (New-Object Drawing.Font 'Segoe UI', ([single](12 * $scale)), ([Drawing.FontStyle]::Regular), ([Drawing.GraphicsUnit]::Pixel))
+Call \$form 'BuildButtons' @()
+Drag \$form 0 0 $w $h
+Call \$form 'PlaceToolbar' @()
+\$bar = Get-Field \$form '_tbRect'
+foreach (\$p in (Call \$form 'HandlePoints' @())) { if (\$bar.Contains(\$p)) { "handle covered: \$p" } }
+# Resizing by the bottom right corner still works.
+Drag \$form ($w - 1) ($h - 1) ($w - 200) ($h - 150)
+\$size = (Get-Field \$form '_sel').Size; "\$(\$size.Width)x\$(\$size.Height)"
+''');
+        expect(output, '${w - 200}x${h - 150}');
+      }
+    });
+  });
+
   test('повреждённая DLL оверлея пересобирается', () async {
     await File(native.paths.dllPath).writeAsString('broken');
     expect(await native.runAppScript(), 'ok');

@@ -612,12 +612,29 @@ namespace Ssm
             if (_sel.Width < 2 || _sel.Height < 2) return;
 
             int pad = (int)(6 * _s);
-            int h = (int)(38 * _s);
+            int rowH = (int)(38 * _s);
             int gap = (int)(2 * _s);
-            int total = pad * 2 - gap;
-            for (int i = 0; i < _btns.Count; i++) total += _btns[i].W + gap;
-
             int margin = (int)(8 * _s);
+            int vpad = (int)(4 * _s);
+
+            // Раскладка от нуля. Если кнопки не помещаются в ширину экрана
+            // (маленький экран или крупный масштаб), они переносятся ниже.
+            int maxRight = ClientSize.Width - margin * 2 - pad;
+            int bx = pad;
+            int row = 0;
+            int total = 0;
+            for (int i = 0; i < _btns.Count; i++)
+            {
+                Btn b = _btns[i];
+                if (bx > pad && bx + b.W > maxRight) { row++; bx = pad; }
+                // Разделитель в начале строки не нужен.
+                if (row > 0 && bx == pad && b.Kind == "sep") { b.R = Rectangle.Empty; continue; }
+                b.R = new Rectangle(bx, row * (rowH - vpad) + vpad, b.W, rowH - vpad * 2);
+                bx += b.W + gap;
+                total = Math.Max(total, bx - gap + pad);
+            }
+            int h = rowH + row * (rowH - vpad);
+
             int x = _sel.Right - total;
             if (x + total > ClientSize.Width - margin) x = ClientSize.Width - margin - total;
             if (x < margin) x = margin;
@@ -631,13 +648,10 @@ namespace Ssm
             }
 
             _tbRect = new Rectangle(x, y, total, h);
-            int cx = x + pad;
-            int vpad = (int)(4 * _s);
             for (int i = 0; i < _btns.Count; i++)
             {
                 Btn b = _btns[i];
-                b.R = new Rectangle(cx, y + vpad, b.W, h - vpad * 2);
-                cx += b.W + gap;
+                if (!b.R.IsEmpty) b.R.Offset(x, y);
             }
         }
 
@@ -1249,6 +1263,7 @@ namespace Ssm
                     Btn b = _btns[i];
                     bool hov = (i == _hover);
 
+                    if (b.R.IsEmpty) continue;
                     if (b.Kind == "sep")
                     {
                         using (Pen sp = new Pen(Color.FromArgb(90, 255, 255, 255), 1))
