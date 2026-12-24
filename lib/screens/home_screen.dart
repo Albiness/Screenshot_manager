@@ -10,6 +10,7 @@ import '../models/app_settings.dart';
 import '../models/screenshot_item.dart';
 import '../services/database_service.dart';
 import '../services/hotkey_service.dart';
+import '../services/ocr_layout.dart';
 import '../services/ocr_service.dart';
 import '../services/screenshot_service.dart';
 import '../widgets/details_panel.dart';
@@ -236,7 +237,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    await Clipboard.setData(ClipboardData(text: result.text));
+    await Clipboard.setData(ClipboardData(text: clipboardText(result.text)));
     final preview = result.text.replaceAll(RegExp(r'\s+'), ' ');
     _showMessage(
       'Текст скопирован (${result.text.length} симв.): '

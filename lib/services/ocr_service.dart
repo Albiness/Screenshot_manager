@@ -8,6 +8,7 @@ import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:platform_ocr/platform_ocr.dart';
 
+import 'ocr_layout.dart';
 import 'temporary_images.dart';
 
 class OcrReadResult {
@@ -85,7 +86,19 @@ Future<String> _recognizeFile(String path, String temporaryDirectory) async {
 Future<String> _recognizeImage(File file) async {
   final ocr = PlatformOcr();
   try {
-    return (await ocr.recognizeText(OcrSource.file(file))).text;
+    final result = await ocr.recognizeText(OcrSource.file(file));
+    // result.text не подходит: Windows склеивает в нём строки пробелами и
+    // ставит столбик номеров списка перед всем текстом.
+    return layoutText(<TextFragment>[
+      for (final line in result.lines)
+        TextFragment(
+          line.text,
+          line.boundingBox.left,
+          line.boundingBox.top,
+          line.boundingBox.width,
+          line.boundingBox.height,
+        ),
+    ]);
   } finally {
     ocr.dispose();
   }

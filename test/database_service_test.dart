@@ -64,6 +64,22 @@ void main() {
     expect(await found('a_png'), 0);
   });
 
+  test('фраза, разбитая переносом, находится, переносы сохраняются', () async {
+    final id = await service.insertScreenshot(item('a.png', ''));
+    await service.insertScreenshot(item('b.png', 'сохрани другое'));
+    const text = '1. Нарисуй и сохрани\nснимок с экрана\n2. Second item';
+    await service.updateOcr(id: id, fileName: 'a.png', ocrText: text);
+    for (final query in <String>[
+      'сохрани снимок', 'сохрани снимок с экрана', 'экрана 2. second', //
+    ]) {
+      expect((await service.getScreenshots(search: query)).single.id, id,
+          reason: query);
+    }
+    expect((await service.getScreenshots(search: 'сохрани')).length, 2);
+    final saved = (await service.getScreenshots(search: 'снимок')).single;
+    expect(saved.ocrText, text);
+  });
+
   test('без библиотеки рядом с программой используется запасной путь', () {
     expect(loadSqlite(executable: '${root.path}\\app.exe'), isNull);
   });

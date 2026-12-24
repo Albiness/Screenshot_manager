@@ -44,7 +44,9 @@ void main() {
     final result = await OcrService().recognize(file);
     expect(result.error, isNull);
     expect(result.text, contains('2024'));
-    expect(result.text, direct);
+    // Слова те же и в том же порядке, но строки теперь разделены переносами.
+    expect(result.text.split('\n'), hasLength(3));
+    expect(result.text.replaceAll('\n', ' '), direct);
   });
 
   test('маленькие и большие картинки распознаются, временные файлы убраны',
