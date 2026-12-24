@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "single_instance.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -36,10 +37,13 @@ bool FlutterWindow::OnCreate() {
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
 
+  SingleInstance::MarkMainWindow(GetHandle());
+
   return true;
 }
 
 void FlutterWindow::OnDestroy() {
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +55,17 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == SingleInstance::ActivationMessage()) {
+    SingleInstance::ShowMainWindow(hwnd);
+    return SingleInstance::kActivated;
+  }
+  if (message == WM_CLOSE || message == WM_DESTROY) {
+    // Flutter closes the window asynchronously and shutting the engine down
+    // takes time. A copy started meanwhile must not treat this window as a
+    // working one. The application never cancels closing.
+    SingleInstance::UnmarkMainWindow(hwnd);
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
