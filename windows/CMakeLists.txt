@@ -87,6 +87,34 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Bundle SQLite from the sqflite_common_ffi package. Without it the application
+# falls back to winsqlite3.dll, whose version depends on Windows. The path comes
+# from the resolved packages, so the version always matches pubspec.lock.
+if("${CMAKE_VS_PLATFORM_NAME}" STREQUAL "x64")
+  set(PACKAGE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/../.dart_tool/package_config.json")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PACKAGE_CONFIG}")
+  file(READ "${PACKAGE_CONFIG}" PACKAGE_CONFIG_TEXT)
+  string(REGEX MATCH
+    "\"name\": *\"sqflite_common_ffi\",[ \t\r\n]*\"rootUri\": *\"file:///([^\"]+)\""
+    SQFLITE_FFI_MATCH "${PACKAGE_CONFIG_TEXT}")
+  set(SQFLITE_FFI_ROOT "${CMAKE_MATCH_1}")
+  # Decode %XX: the path may contain spaces or a non-Latin user name.
+  while(SQFLITE_FFI_ROOT MATCHES "%([0-9A-Fa-f][0-9A-Fa-f])")
+    set(HEX "${CMAKE_MATCH_1}")
+    math(EXPR CODE "0x${HEX}")
+    string(ASCII ${CODE} CHAR)
+    string(REPLACE "%${HEX}" "${CHAR}" SQFLITE_FFI_ROOT "${SQFLITE_FFI_ROOT}")
+  endwhile()
+  set(SQLITE_LIBRARY "${SQFLITE_FFI_ROOT}/lib/src/windows/sqlite3.dll")
+  if(NOT SQFLITE_FFI_ROOT OR NOT EXISTS "${SQLITE_LIBRARY}")
+    message(FATAL_ERROR
+      "sqlite3.dll was not found in sqflite_common_ffi (${SQLITE_LIBRARY}). "
+      "Run 'flutter pub get'.")
+  endif()
+  install(FILES "${SQLITE_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
