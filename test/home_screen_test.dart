@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:open_file/open_file.dart';
 import 'package:smart_screenshot_manager/services/screenshot_service.dart';
 
 import 'support/home_harness.dart';
@@ -21,6 +22,56 @@ void main() {
         });
       });
     }
+  });
+
+  group('база недоступна сразу после съёмки', () {
+    Future<void> shoot(WidgetTester tester, int failures,
+        Future<void> Function(HomeHarness home, String path) check) {
+      return withHome(tester, body: (home) async {
+        final file = home.addImage('new.png');
+        home.database
+          ..rows.clear()
+          ..insertFailures = failures;
+        home.capture.result = CaptureResult.saved(file);
+        await home.tap('Область');
+        await home.settle(30);
+        await check(home, file.path);
+      });
+    }
+
+    testWidgets('временный отказ: запись добавляется со второй попытки',
+        (tester) async {
+      await shoot(tester, 1, (home, path) async {
+        expect(home.database.rows.single.filePath, path);
+        expect(find.textContaining('Скриншот сохранён.'), findsOneWidget);
+      });
+    });
+
+    testWidgets('постоянный отказ: сообщается, где лежит файл', (tester) async {
+      await shoot(tester, 99, (home, path) async {
+        expect(find.textContaining('не добавлен в список'), findsOneWidget);
+        expect(find.textContaining(path), findsOneWidget);
+        expect(home.root.listSync(), hasLength(1)); // снимок не потерян
+      });
+    });
+  });
+
+  testWidgets('«Открыть» сообщает об ошибке', (tester) async {
+    await withHome(tester, setUp: (home) {
+      home.addImage('a.png');
+      home.openResult = OpenResult(type: ResultType.error, message: 'x');
+    }, body: (home) async {
+      await home.tap('Открыть');
+      expect(find.textContaining('Не удалось открыть файл'), findsOneWidget);
+    });
+  });
+
+  testWidgets('«OCR снова» сообщает, что файла нет', (tester) async {
+    await withHome(tester, setUp: (home) => home.addImage('a.png').deleteSync(),
+        body: (home) async {
+      await home.tap('OCR снова');
+      expect(find.text('Файл не найден.'), findsOneWidget);
+    });
   });
 
   group('удаление', () {

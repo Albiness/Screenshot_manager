@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:open_file/open_file.dart';
 import 'package:path/path.dart' as p;
 import 'package:smart_screenshot_manager/models/app_settings.dart';
 import 'package:smart_screenshot_manager/models/screenshot_item.dart';
@@ -113,6 +114,7 @@ class HomeHarness {
   final FakeCapture capture = FakeCapture();
   final FakeOcr ocr = FakeOcr();
   final FakeHotkeys hotkeys = FakeHotkeys();
+  OpenResult openResult = OpenResult(type: ResultType.done, message: 'done');
 
   File addImage(String name) {
     final file = File(p.join(root.path, name))
@@ -136,6 +138,7 @@ class HomeHarness {
           screenshotService: capture,
           ocrService: ocr,
           hotkeyService: hotkeys,
+          openFile: (path) async => openResult,
         ),
       );
 

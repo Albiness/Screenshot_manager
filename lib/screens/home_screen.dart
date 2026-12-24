@@ -23,12 +23,17 @@ class HomeScreen extends StatefulWidget {
     this.screenshotService,
     this.ocrService,
     this.hotkeyService,
+    this.openFile = _openWithDefaultApp,
   });
 
   final DatabaseService? databaseService;
   final ScreenshotService? screenshotService;
   final OcrService? ocrService;
   final HotkeyService? hotkeyService;
+  final Future<OpenResult> Function(String path) openFile;
+
+  static Future<OpenResult> _openWithDefaultApp(String path) =>
+      OpenFile.open(path);
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -238,7 +243,19 @@ class _HomeScreenState extends State<HomeScreen> {
       searchText: fileName.toLowerCase(),
     );
 
-    final id = await _databaseService.insertScreenshot(item);
+    final int id;
+    try {
+      id = await _insertWithRetry(item);
+    } catch (error) {
+      // Снимок уже на диске: удалять его нельзя, но человек должен знать, где он.
+      debugPrint('Screenshot was not added to the database: $error');
+      _showMessage(
+        'Скриншот сохранён, но не добавлен в список: база недоступна. '
+        'Файл: ${file.path}',
+      );
+      return;
+    }
+    if (!mounted) return;
     final saved = item.copyWith(id: id);
 
     // Сбрасываем фильтры, иначе новый снимок может оказаться «невидимым».
@@ -264,6 +281,18 @@ class _HomeScreenState extends State<HomeScreen> {
     // OCR — в фоне, без блокировки интерфейса.
     if (_settings.autoOcr) {
       _enqueueOcr(saved);
+    }
+  }
+
+  /// База может быть кратковременно занята (антивирус, резервное копирование).
+  Future<int> _insertWithRetry(ScreenshotItem item) async {
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await _databaseService.insertScreenshot(item);
+      } catch (_) {
+        if (attempt == 3 || !mounted) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
     }
   }
 
@@ -308,8 +337,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _rerunOcr(ScreenshotItem item) {
+  Future<void> _rerunOcr(ScreenshotItem item) async {
     if (item.id == null) return;
+    if (!await File(item.filePath).exists()) {
+      _showMessage('Файл не найден.');
+      return;
+    }
+    if (!mounted) return;
     _enqueueOcr(item);
     _showMessage('OCR запущен в фоне.');
   }
@@ -406,7 +440,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _showMessage('Файл не найден.');
       return;
     }
-    await OpenFile.open(item.filePath);
+    final result = await widget.openFile(item.filePath);
+    if (result.type != ResultType.done) {
+      _showMessage(
+        'Не удалось открыть файл. Проверьте, выбрана ли в Windows программа '
+        'для PNG.',
+      );
+    }
   }
 
   Future<void> _showInFolder(ScreenshotItem item) async {
