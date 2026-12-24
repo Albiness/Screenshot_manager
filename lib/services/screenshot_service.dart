@@ -26,11 +26,21 @@ enum CaptureMode {
 
 enum CaptureStatus { saved, cancelled, failed }
 
-class CaptureResult {
-  const CaptureResult._(this.status, {this.file, this.error});
+/// Что стало с копированием снимка в буфер обмена.
+enum CopyStatus { notRequested, copied, failed }
 
-  const CaptureResult.saved(File file)
-      : this._(CaptureStatus.saved, file: file);
+class CaptureResult {
+  const CaptureResult._(
+    this.status, {
+    this.file,
+    this.error,
+    this.clipboard = CopyStatus.notRequested,
+  });
+
+  const CaptureResult.saved(
+    File file, {
+    CopyStatus clipboard = CopyStatus.notRequested,
+  }) : this._(CaptureStatus.saved, file: file, clipboard: clipboard);
   const CaptureResult.cancelled() : this._(CaptureStatus.cancelled);
   const CaptureResult.failed(String error)
       : this._(CaptureStatus.failed, error: error);
@@ -38,13 +48,19 @@ class CaptureResult {
   final CaptureStatus status;
   final File? file;
   final String? error;
+  final CopyStatus clipboard;
 }
 
 class _NativeResult {
-  const _NativeResult(this.status, [this.detail]);
+  const _NativeResult(
+    this.status, [
+    this.detail,
+    this.clipboard = CopyStatus.notRequested,
+  ]);
 
   final String status; // ok | cancel | error
   final String? detail;
+  final CopyStatus clipboard;
 
   bool get ok => status == 'ok';
   bool get cancelled => status == 'cancel';
@@ -170,7 +186,7 @@ class ScreenshotService {
         lastError = 'Windows не создала файл снимка.';
         return CaptureResult.failed(lastError!);
       }
-      return CaptureResult.saved(output);
+      return CaptureResult.saved(output, clipboard: result.clipboard);
     } catch (error, stackTrace) {
       debugPrint('Screenshot capture failed: $error\n$stackTrace');
       lastError = error.toString();
@@ -323,6 +339,12 @@ class ScreenshotService {
       }
 
       if (text == 'ok') return const _NativeResult('ok');
+      if (text == 'ok:copied') {
+        return const _NativeResult('ok', null, CopyStatus.copied);
+      }
+      if (text == 'ok:copy-failed') {
+        return const _NativeResult('ok', null, CopyStatus.failed);
+      }
       if (text == 'cancel') return const _NativeResult('cancel');
       if (timedOut) {
         return const _NativeResult('error', 'Превышено время ожидания.');

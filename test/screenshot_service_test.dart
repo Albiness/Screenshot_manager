@@ -90,6 +90,20 @@ void main() {
     });
   });
 
+  test('результат копирования доходит до приложения', () async {
+    for (final (answer, expected) in <(String, CopyStatus)>[
+      ('ok', CopyStatus.notRequested),
+      ('ok:copied', CopyStatus.copied),
+      ('ok:copy-failed', CopyStatus.failed),
+    ]) {
+      final result = await service(
+        (process, env) async => succeed(process, env, answer),
+      ).capture(CaptureMode.region);
+      expect(result.status, CaptureStatus.saved);
+      expect(result.clipboard, expected);
+    }
+  });
+
   test('отмена выделения не оставляет файлов', () async {
     final result = await service((process, env) async {
       File(env['SSM_RESULT']!).writeAsStringSync('cancel');

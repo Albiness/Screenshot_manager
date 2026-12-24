@@ -305,11 +305,14 @@ namespace Ssm
 
     public static class Clip
     {
+        // Подменяется в тестах, чтобы не трогать буфер обмена пользователя.
+        public static Action<Image> Writer = Clipboard.SetImage;
+
         public static bool SetImage(Image img)
         {
             for (int i = 0; i < 8; i++)
             {
-                try { Clipboard.SetImage(img); return true; }
+                try { Writer(img); return true; }
                 catch (Exception) { Thread.Sleep(120); }
             }
             return false;
@@ -343,13 +346,22 @@ namespace Ssm
                 using (Image img = Image.FromFile(path))
                 using (Bitmap bmp = new Bitmap(img))
                 {
-                    return Clip.SetImage(bmp) ? "ok" : "error:clipboard is busy";
+                    return Clip.SetImage(bmp) ? "ok" : "error:буфер обмена занят другой программой";
                 }
             }
             catch (Exception ex)
             {
                 return "error:" + ex.Message;
             }
+        }
+
+        // Ответ: ok | ok:copied | ok:copy-failed. Снимок уже на диске, поэтому
+        // отказ буфера обмена — не ошибка съёмки, но сказать о нём нужно.
+        public static string Deliver(Bitmap bmp, string outPath, bool copy)
+        {
+            bmp.Save(outPath, ImageFormat.Png);
+            if (!copy) return "ok";
+            return Clip.SetImage(bmp) ? "ok:copied" : "ok:copy-failed";
         }
 
         // mode: region | text | screen | all
@@ -364,12 +376,7 @@ namespace Ssm
 
             using (Bitmap shot = Grab(bounds))
             {
-                if (mode == "screen" || mode == "all")
-                {
-                    shot.Save(outPath, ImageFormat.Png);
-                    if (copy) Clip.SetImage(shot);
-                    return "ok";
-                }
+                if (mode == "screen" || mode == "all") return Deliver(shot, outPath, copy);
 
                 bool textMode = (mode == "text");
                 Bitmap result = null;
@@ -384,12 +391,7 @@ namespace Ssm
                 }
 
                 if (result == null) return "cancel";
-                using (result)
-                {
-                    result.Save(outPath, ImageFormat.Png);
-                    if (copy || forceCopy) Clip.SetImage(result);
-                }
-                return "ok";
+                using (result) return Deliver(result, outPath, copy || forceCopy);
             }
         }
     }

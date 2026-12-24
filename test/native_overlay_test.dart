@@ -94,6 +94,26 @@ Drag \$form ($w - 1) ($h - 1) ($w - 200) ($h - 150)
     });
   });
 
+  test('об отказе буфера обмена сообщается, снимок при этом сохранён',
+      () async {
+    // Настоящий буфер обмена не используется: запись подменена.
+    final output = await native.run(r'''
+$image = New-Image 40 30
+$script:calls = 0
+[Ssm.Clip]::Writer = [Action[Drawing.Image]] { param($i) $script:calls++; throw 'busy' }
+[Ssm.Capture]::Deliver($image, "$env:SSM_ROOT\a.png", $true)
+"calls=$script:calls saved=$(Test-Path "$env:SSM_ROOT\a.png")"
+[Ssm.Clip]::Writer = [Action[Drawing.Image]] { param($i) $script:calls++ }
+[Ssm.Capture]::Deliver($image, "$env:SSM_ROOT\b.png", $true)
+$script:calls = 0
+[Ssm.Capture]::Deliver($image, "$env:SSM_ROOT\c.png", $false)
+"calls=$script:calls"
+''');
+    expect(output.split(RegExp(r'\r?\n')), <String>[
+      'ok:copy-failed', 'calls=8 saved=True', 'ok:copied', 'ok', 'calls=0', //
+    ]);
+  });
+
   test('повреждённая DLL оверлея пересобирается', () async {
     await File(native.paths.dllPath).writeAsString('broken');
     expect(await native.runAppScript(), 'ok');

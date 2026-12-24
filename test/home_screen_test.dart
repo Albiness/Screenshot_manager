@@ -1,8 +1,28 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_screenshot_manager/services/screenshot_service.dart';
 
 import 'support/home_harness.dart';
 
 void main() {
+  group('сообщение после съёмки', () {
+    for (final (status, text) in <(CopyStatus, String)>[
+      (CopyStatus.copied, 'Скриншот сохранён и скопирован'),
+      (CopyStatus.failed, 'сохранён, но не скопирован'),
+      (CopyStatus.notRequested, 'Скриншот сохранён.'),
+    ]) {
+      testWidgets('$status', (tester) async {
+        await withHome(tester, body: (home) async {
+          final file = home.addImage('new.png');
+          home.database.rows.clear();
+          home.capture.result = CaptureResult.saved(file, clipboard: status);
+          await home.tap('Область');
+          expect(find.textContaining(text), findsOneWidget);
+          expect(home.database.rows, hasLength(1));
+        });
+      });
+    }
+  });
+
   group('удаление', () {
     Future<void> delete(HomeHarness home) async {
       await home.tap('Удалить');

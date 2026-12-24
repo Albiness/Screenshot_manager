@@ -193,7 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (mode == CaptureMode.text) {
             await _finishTextCapture(file);
           } else {
-            await _addScreenshot(file);
+            await _addScreenshot(file, result.clipboard);
           }
           break;
       }
@@ -228,7 +228,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _addScreenshot(File file) async {
+  Future<void> _addScreenshot(File file, CopyStatus clipboard) async {
     final fileName = p.basename(file.path);
     final item = ScreenshotItem(
       filePath: file.path,
@@ -251,9 +251,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (!mounted) return;
     _showMessage(
-      _settings.autoCopy
-          ? 'Скриншот сохранён и скопирован в буфер обмена.'
-          : 'Скриншот сохранён.',
+      switch (clipboard) {
+        CopyStatus.copied =>
+          'Скриншот сохранён и скопирован в буфер обмена.',
+        CopyStatus.failed =>
+          'Скриншот сохранён, но не скопирован: буфер обмена занят другой '
+              'программой.',
+        CopyStatus.notRequested => 'Скриншот сохранён.',
+      },
     );
 
     // OCR — в фоне, без блокировки интерфейса.
