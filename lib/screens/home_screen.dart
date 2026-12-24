@@ -10,23 +10,44 @@ import '../models/app_settings.dart';
 import '../models/screenshot_item.dart';
 import '../services/database_service.dart';
 import '../services/hotkey_service.dart';
+import '../services/ocr_layout.dart';
 import '../services/ocr_service.dart';
 import '../services/screenshot_service.dart';
 import '../widgets/details_panel.dart';
 import '../widgets/screenshot_list_tile.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  /// Сервисы передаются только в тестах, приложение создаёт свои.
+  const HomeScreen({
+    super.key,
+    this.databaseService,
+    this.screenshotService,
+    this.ocrService,
+    this.hotkeyService,
+    this.openFile = _openWithDefaultApp,
+  });
+
+  final DatabaseService? databaseService;
+  final ScreenshotService? screenshotService;
+  final OcrService? ocrService;
+  final HotkeyService? hotkeyService;
+  final Future<OpenResult> Function(String path) openFile;
+
+  static Future<OpenResult> _openWithDefaultApp(String path) =>
+      OpenFile.open(path);
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final DatabaseService _databaseService = DatabaseService();
-  final ScreenshotService _screenshotService = ScreenshotService();
-  final OcrService _ocrService = OcrService();
-  final HotkeyService _hotkeyService = HotkeyService();
+  late final DatabaseService _databaseService =
+      widget.databaseService ?? DatabaseService();
+  late final ScreenshotService _screenshotService =
+      widget.screenshotService ?? ScreenshotService();
+  late final OcrService _ocrService = widget.ocrService ?? OcrService();
+  late final HotkeyService _hotkeyService =
+      widget.hotkeyService ?? HotkeyService();
   final TextEditingController _searchController = TextEditingController();
 
   List<ScreenshotItem> _items = <ScreenshotItem>[];
@@ -66,6 +87,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Компиляция нативного оверлея в фоне: первая съёмка не будет тормозить.
     unawaited(_screenshotService.warmUp());
+    unawaited(_ocrService.removeLeftovers());
+    unawaited(_screenshotService.removeLeftovers());
 
     try {
       final errors = await _hotkeyService.register(
@@ -162,7 +185,12 @@ class _HomeScreenState extends State<HomeScreen> {
         copyToClipboard: mode != CaptureMode.text && _settings.autoCopy,
         delaySeconds: _settings.delaySeconds,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        if (mode == CaptureMode.text) {
+          await _screenshotService.deleteTemporaryFile(result.file);
+        }
+        return;
+      }
 
       switch (result.status) {
         case CaptureStatus.cancelled:
@@ -178,7 +206,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (mode == CaptureMode.text) {
             await _finishTextCapture(file);
           } else {
-            await _addScreenshot(file);
+            await _addScreenshot(file, result.clipboard);
           }
           break;
       }
@@ -191,9 +219,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Режим «текст с экрана»: выделили область — текст сразу в буфере обмена.
   Future<void> _finishTextCapture(File file) async {
-    _showMessage('Распознаю текст…');
-    final result = await _ocrService.recognize(file);
-    await _screenshotService.deleteTemporaryFile(file);
+    final OcrReadResult result;
+    try {
+      _showMessage('Распознаю текст…');
+      result = await _ocrService.recognize(file);
+    } finally {
+      await _screenshotService.deleteTemporaryFile(file);
+    }
     if (!mounted) return;
 
     if (!result.succeeded) {
@@ -205,7 +237,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    await Clipboard.setData(ClipboardData(text: result.text));
+    await Clipboard.setData(ClipboardData(text: clipboardText(result.text)));
     final preview = result.text.replaceAll(RegExp(r'\s+'), ' ');
     _showMessage(
       'Текст скопирован (${result.text.length} симв.): '
@@ -213,7 +245,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _addScreenshot(File file) async {
+  Future<void> _addScreenshot(File file, CopyStatus clipboard) async {
     final fileName = p.basename(file.path);
     final item = ScreenshotItem(
       filePath: file.path,
@@ -223,7 +255,19 @@ class _HomeScreenState extends State<HomeScreen> {
       searchText: fileName.toLowerCase(),
     );
 
-    final id = await _databaseService.insertScreenshot(item);
+    final int id;
+    try {
+      id = await _insertWithRetry(item);
+    } catch (error) {
+      // Снимок уже на диске: удалять его нельзя, но человек должен знать, где он.
+      debugPrint('Screenshot was not added to the database: $error');
+      _showMessage(
+        'Скриншот сохранён, но не добавлен в список: база недоступна. '
+        'Файл: ${file.path}',
+      );
+      return;
+    }
+    if (!mounted) return;
     final saved = item.copyWith(id: id);
 
     // Сбрасываем фильтры, иначе новый снимок может оказаться «невидимым».
@@ -236,14 +280,31 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (!mounted) return;
     _showMessage(
-      _settings.autoCopy
-          ? 'Скриншот сохранён и скопирован в буфер обмена.'
-          : 'Скриншот сохранён.',
+      switch (clipboard) {
+        CopyStatus.copied =>
+          'Скриншот сохранён и скопирован в буфер обмена.',
+        CopyStatus.failed =>
+          'Скриншот сохранён, но не скопирован: буфер обмена занят другой '
+              'программой.',
+        CopyStatus.notRequested => 'Скриншот сохранён.',
+      },
     );
 
     // OCR — в фоне, без блокировки интерфейса.
     if (_settings.autoOcr) {
       _enqueueOcr(saved);
+    }
+  }
+
+  /// База может быть кратковременно занята (антивирус, резервное копирование).
+  Future<int> _insertWithRetry(ScreenshotItem item) async {
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await _databaseService.insertScreenshot(item);
+      } catch (_) {
+        if (attempt == 3 || !mounted) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
     }
   }
 
@@ -267,11 +328,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final file = File(item.filePath);
-      if (!await file.exists()) return;
+      if (!mounted || !await file.exists()) return;
 
       final result = await _ocrService.recognize(file);
+      // Окно закрыли во время распознавания: база уже закрыта.
+      if (!mounted) return;
       if (!result.succeeded) {
-        if (mounted) _showMessage('OCR не сработал: ${result.error}');
+        _showMessage('OCR не сработал: ${result.error}');
         return;
       }
 
@@ -286,8 +349,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _rerunOcr(ScreenshotItem item) {
+  Future<void> _rerunOcr(ScreenshotItem item) async {
     if (item.id == null) return;
+    if (!await File(item.filePath).exists()) {
+      _showMessage('Файл не найден.');
+      return;
+    }
+    if (!mounted) return;
     _enqueueOcr(item);
     _showMessage('OCR запущен в фоне.');
   }
@@ -348,17 +416,35 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
+    final file = File(item.filePath);
     try {
-      final file = File(item.filePath);
       if (await file.exists()) {
         await file.delete();
       }
-    } catch (error) {
-      _showMessage('Не удалось удалить файл: $error');
+    } on FileSystemException catch (error) {
+      // Файл остался на диске — запись нужна, иначе снимок «потеряется».
+      if (await file.exists()) {
+        _showMessage(_deleteErrorText(error));
+        return;
+      }
     }
     await _databaseService.deleteScreenshot(id);
     _selected = null;
     await _loadScreenshots();
+  }
+
+  String _deleteErrorText(FileSystemException error) {
+    switch (error.osError?.errorCode) {
+      case 32: // ERROR_SHARING_VIOLATION
+      case 33: // ERROR_LOCK_VIOLATION
+        return 'Файл занят другой программой. Закройте её и удалите скриншот '
+            'ещё раз.';
+      case 5: // ERROR_ACCESS_DENIED
+        return 'Нет прав на удаление файла. Скриншот оставлен в списке.';
+      default:
+        return 'Не удалось удалить файл, скриншот оставлен в списке: '
+            '${error.osError?.message ?? error.message}';
+    }
   }
 
   Future<void> _openScreenshot(ScreenshotItem item) async {
@@ -366,7 +452,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _showMessage('Файл не найден.');
       return;
     }
-    await OpenFile.open(item.filePath);
+    final result = await widget.openFile(item.filePath);
+    if (result.type != ResultType.done) {
+      _showMessage(
+        'Не удалось открыть файл. Проверьте, выбрана ли в Windows программа '
+        'для PNG.',
+      );
+    }
   }
 
   Future<void> _showInFolder(ScreenshotItem item) async {
@@ -605,7 +697,9 @@ class _HomeScreenState extends State<HomeScreen> {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final showDetails = constraints.maxWidth >= 900;
+                // Меньше минимальной ширины окна (900) с запасом на рамку:
+                // удаление, копирование и OCR есть только в этой панели.
+                final showDetails = constraints.maxWidth >= 840;
 
                 final listPanel = SizedBox(
                   width: showDetails

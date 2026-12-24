@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../models/screenshot_item.dart';
+import '../services/ocr_layout.dart';
 
 class DetailsPanel extends StatelessWidget {
   const DetailsPanel({
@@ -141,7 +142,9 @@ class DetailsPanel extends StatelessWidget {
                 onPressed: current.ocrText.isEmpty
                     ? null
                     : () {
-                        Clipboard.setData(ClipboardData(text: current.ocrText));
+                        Clipboard.setData(
+                          ClipboardData(text: clipboardText(current.ocrText)),
+                        );
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('OCR-текст скопирован')),
                         );

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -26,53 +27,92 @@ class NativeCapturePaths {
 class NativeCapture {
   NativeCapture._();
 
-  static NativeCapturePaths? _paths;
+  static bool _oldVersionsRemoved = false;
 
-  /// Записывает скрипт в папку приложения (один раз) и чистит старые версии.
-  static Future<NativeCapturePaths> ensureInstalled() async {
-    final cached = _paths;
-    if (cached != null) return cached;
+  static final String _source = _asciiOnly(_overlaySource);
+  static final String _hash =
+      _fnv1a(_scriptTemplate + _source).toRadixString(16);
+  static final Uint8List _scriptBytes = Uint8List.fromList(<int>[
+    0xEF, 0xBB, 0xBF, //
+    ...utf8.encode(_scriptTemplate.replaceFirst('__CSHARP__', _source)),
+  ]);
 
-    final support = await getApplicationSupportDirectory();
+  /// Перед каждым запуском сверяет скрипт в папке приложения с эталоном и
+  /// при расхождении заменяет его. Один раз за запуск чистит старые версии.
+  /// [supportDirectory] подменяется в тестах, чтобы не трогать данные
+  /// пользователя.
+  static Future<NativeCapturePaths> ensureInstalled({
+    Directory? supportDirectory,
+  }) async {
+    final support = supportDirectory ?? await getApplicationSupportDirectory();
     final directory = Directory(
       p.join(support.path, 'SmartScreenshotManager', 'native'),
     );
     await directory.create(recursive: true);
 
-    final source = _asciiOnly(_overlaySource);
-    final hash = _fnv1a(_scriptTemplate + source).toRadixString(16);
-    final scriptName = 'ssm_capture_$hash.ps1';
-    final dllName = 'ssm_overlay_$hash.dll';
+    final scriptName = 'ssm_capture_$_hash.ps1';
+    final dllName = 'ssm_overlay_$_hash.dll';
 
     final scriptFile = File(p.join(directory.path, scriptName));
-    if (!await scriptFile.exists()) {
-      final text = _scriptTemplate.replaceFirst('__CSHARP__', source);
-      await scriptFile.writeAsBytes(
-        <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(text)],
-        flush: true,
-      );
+    if (!await _isIntact(scriptFile)) {
+      await _replaceAtomically(scriptFile);
     }
 
+    if (!_oldVersionsRemoved) {
+      _oldVersionsRemoved = true;
+      await _removeOldVersions(directory, <String>{scriptName, dllName});
+    }
+
+    return NativeCapturePaths(
+      scriptPath: scriptFile.path,
+      dllPath: p.join(directory.path, dllName),
+    );
+  }
+
+  static Future<bool> _isIntact(File file) async {
+    try {
+      return listEquals(await file.readAsBytes(), _scriptBytes);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// Пишет рядом и переименовывает: при нехватке места или сбое на диске
+  /// никогда не остаётся наполовину записанный скрипт.
+  static Future<void> _replaceAtomically(File file) async {
+    final temporary = File(
+      '${file.path}.${pid}_${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      await temporary.writeAsBytes(_scriptBytes, flush: true);
+      await temporary.rename(file.path);
+    } catch (_) {
+      try {
+        await temporary.delete();
+      } catch (_) {}
+      // Файл мог только что заменить параллельный запуск.
+      if (!await _isIntact(file)) rethrow;
+    }
+  }
+
+  static Future<void> _removeOldVersions(
+    Directory directory,
+    Set<String> current,
+  ) async {
     try {
       await for (final entity in directory.list()) {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
-        final isNative = (name.startsWith('ssm_capture_') && name.endsWith('.ps1')) ||
+        final isNative = (name.startsWith('ssm_capture_') &&
+                (name.endsWith('.ps1') || name.endsWith('.tmp'))) ||
             (name.startsWith('ssm_overlay_') && name.endsWith('.dll'));
-        if (isNative && name != scriptName && name != dllName) {
+        if (isNative && !current.contains(name)) {
           try {
             await entity.delete();
           } catch (_) {}
         }
       }
     } catch (_) {}
-
-    final paths = NativeCapturePaths(
-      scriptPath: scriptFile.path,
-      dllPath: p.join(directory.path, dllName),
-    );
-    _paths = paths;
-    return paths;
   }
 
   /// В C#-коде кириллица пишется как есть, но в файл попадает как \uXXXX,
@@ -100,8 +140,8 @@ class NativeCapture {
 
   // ---------------------------------------------------------------------------
   // PowerShell-обёртка. Параметры приходят через переменные окружения
-  // (SSM_MODE, SSM_OUT, SSM_COPY, SSM_RESULT, SSM_DLL), поэтому пути с
-  // кириллицей/пробелами/кавычками ничего не ломают.
+  // (SSM_MODE, SSM_OUT, SSM_COPY, SSM_RESULT, SSM_DLL, SSM_PARENT), поэтому
+  // пути с кириллицей/пробелами/кавычками ничего не ломают.
   // ---------------------------------------------------------------------------
   static const String _scriptTemplate = r'''
 $ErrorActionPreference = 'Stop'
@@ -138,6 +178,8 @@ __CSHARP__
     }
   }
 
+  [Ssm.ParentWatch]::Start($env:SSM_PARENT)
+
   $mode = $env:SSM_MODE
   if ($mode -eq 'warm') {
     $result = 'ok'
@@ -148,7 +190,8 @@ __CSHARP__
   }
   Write-Result ([string]$result)
 } catch {
-  Write-Result ('error:' + $_.Exception.Message)
+  # Без GetBaseException текст начинался бы с «Exception calling "Run"...».
+  Write-Result ('error:' + $_.Exception.GetBaseException().Message)
 }
 ''';
 
@@ -158,10 +201,12 @@ __CSHARP__
   static const String _overlaySource = r'''
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -217,16 +262,107 @@ namespace Ssm
         }
     }
 
+    // Процесс съёмки не должен пережить приложение: если оно закрылось или
+    // упало, оверлей больше некому обслуживать.
+    public static class ParentWatch
+    {
+        public static void Start(string parentId)
+        {
+            int id;
+            if (!int.TryParse(parentId, out id)) return;
+            Process parent;
+            try { parent = Process.GetProcessById(id); }
+            catch (ArgumentException) { Stop(); return; }
+
+            Thread t = new Thread(delegate()
+            {
+                try { parent.WaitForExit(); }
+                catch (Exception) { return; }
+                Stop();
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static void Stop()
+        {
+            Process.GetCurrentProcess().Kill();
+        }
+    }
+
+    // Сообщает приложению через stdout, что идёт работа человека: на это время
+    // ограничение по времени снимается.
+    public static class Signal
+    {
+        public static void Send(string name)
+        {
+            try
+            {
+                Console.Out.WriteLine("ssm:" + name);
+                Console.Out.Flush();
+            }
+            catch (Exception) { }
+        }
+    }
+
     public static class Clip
     {
+        // Подменяется в тестах, чтобы не трогать буфер обмена пользователя.
+        public static Action<Image> Writer = Clipboard.SetImage;
+
         public static bool SetImage(Image img)
         {
             for (int i = 0; i < 8; i++)
             {
-                try { Clipboard.SetImage(img); return true; }
+                try { Writer(img); return true; }
                 catch (Exception) { Thread.Sleep(120); }
             }
             return false;
+        }
+    }
+
+    // Запись PNG. Bitmap.Save(путь) на любую проблему отвечает «A generic
+    // error occurred in GDI+», поэтому файл пишется обычным потоком: он
+    // сообщает настоящую причину.
+    public static class Output
+    {
+        public static void Save(Bitmap bmp, string path)
+        {
+            using (MemoryStream png = new MemoryStream())
+            {
+                bmp.Save(png, ImageFormat.Png);
+                Write(path, delegate(Stream s) { png.WriteTo(s); });
+            }
+        }
+
+        public static void Write(string path, Action<Stream> content)
+        {
+            bool created = false;
+            try
+            {
+                using (FileStream file = new FileStream(path, FileMode.Create, FileAccess.Write))
+                {
+                    created = true;
+                    content(file);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (created) { try { File.Delete(path); } catch (Exception) { } }
+                throw new Exception(Explain(ex, path));
+            }
+        }
+
+        public static string Explain(Exception error, string path)
+        {
+            Exception ex = error.GetBaseException();
+            string folder = Path.GetDirectoryName(path);
+            if (ex is UnauthorizedAccessException) return "Нет прав на запись в папку " + folder;
+            if (ex is DirectoryNotFoundException || ex is DriveNotFoundException) return "Папка для снимков недоступна: " + folder;
+            int code = Marshal.GetHRForException(ex) & 0xFFFF;
+            // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+            if (ex is IOException && (code == 112 || code == 39)) return "Недостаточно места на диске для сохранения снимка";
+            return "Не удалось записать файл: " + ex.Message;
         }
     }
 
@@ -257,13 +393,22 @@ namespace Ssm
                 using (Image img = Image.FromFile(path))
                 using (Bitmap bmp = new Bitmap(img))
                 {
-                    return Clip.SetImage(bmp) ? "ok" : "error:clipboard is busy";
+                    return Clip.SetImage(bmp) ? "ok" : "error:буфер обмена занят другой программой";
                 }
             }
             catch (Exception ex)
             {
                 return "error:" + ex.Message;
             }
+        }
+
+        // Ответ: ok | ok:copied | ok:copy-failed. Снимок уже на диске, поэтому
+        // отказ буфера обмена — не ошибка съёмки, но сказать о нём нужно.
+        public static string Deliver(Bitmap bmp, string outPath, bool copy)
+        {
+            Output.Save(bmp, outPath);
+            if (!copy) return "ok";
+            return Clip.SetImage(bmp) ? "ok:copied" : "ok:copy-failed";
         }
 
         // mode: region | text | screen | all
@@ -278,30 +423,22 @@ namespace Ssm
 
             using (Bitmap shot = Grab(bounds))
             {
-                if (mode == "screen" || mode == "all")
-                {
-                    shot.Save(outPath, ImageFormat.Png);
-                    if (copy) Clip.SetImage(shot);
-                    return "ok";
-                }
+                if (mode == "screen" || mode == "all") return Deliver(shot, outPath, copy);
 
                 bool textMode = (mode == "text");
                 Bitmap result = null;
                 bool forceCopy = false;
                 using (OverlayForm form = new OverlayForm(shot, bounds, textMode))
                 {
+                    form.Shown += delegate { Signal.Send("overlay-open"); };
                     Application.Run(form);
+                    Signal.Send("overlay-closed");
                     result = form.ResultBitmap;
                     forceCopy = form.ForceCopy;
                 }
 
                 if (result == null) return "cancel";
-                using (result)
-                {
-                    result.Save(outPath, ImageFormat.Png);
-                    if (copy || forceCopy) Clip.SetImage(result);
-                }
-                return "ok";
+                using (result) return Deliver(result, outPath, copy || forceCopy);
             }
         }
     }
@@ -524,12 +661,29 @@ namespace Ssm
             if (_sel.Width < 2 || _sel.Height < 2) return;
 
             int pad = (int)(6 * _s);
-            int h = (int)(38 * _s);
+            int rowH = (int)(38 * _s);
             int gap = (int)(2 * _s);
-            int total = pad * 2 - gap;
-            for (int i = 0; i < _btns.Count; i++) total += _btns[i].W + gap;
-
             int margin = (int)(8 * _s);
+            int vpad = (int)(4 * _s);
+
+            // Раскладка от нуля. Если кнопки не помещаются в ширину экрана
+            // (маленький экран или крупный масштаб), они переносятся ниже.
+            int maxRight = ClientSize.Width - margin * 2 - pad;
+            int bx = pad;
+            int row = 0;
+            int total = 0;
+            for (int i = 0; i < _btns.Count; i++)
+            {
+                Btn b = _btns[i];
+                if (bx > pad && bx + b.W > maxRight) { row++; bx = pad; }
+                // Разделитель в начале строки не нужен.
+                if (row > 0 && bx == pad && b.Kind == "sep") { b.R = Rectangle.Empty; continue; }
+                b.R = new Rectangle(bx, row * (rowH - vpad) + vpad, b.W, rowH - vpad * 2);
+                bx += b.W + gap;
+                total = Math.Max(total, bx - gap + pad);
+            }
+            int h = rowH + row * (rowH - vpad);
+
             int x = _sel.Right - total;
             if (x + total > ClientSize.Width - margin) x = ClientSize.Width - margin - total;
             if (x < margin) x = margin;
@@ -543,13 +697,10 @@ namespace Ssm
             }
 
             _tbRect = new Rectangle(x, y, total, h);
-            int cx = x + pad;
-            int vpad = (int)(4 * _s);
             for (int i = 0; i < _btns.Count; i++)
             {
                 Btn b = _btns[i];
-                b.R = new Rectangle(cx, y + vpad, b.W, h - vpad * 2);
-                cx += b.W + gap;
+                if (!b.R.IsEmpty) b.R.Offset(x, y);
             }
         }
 
@@ -1017,6 +1168,10 @@ namespace Ssm
             // Страховка: выделение никогда не выходит за пределы снимка.
             _sel = Rectangle.Intersect(_sel, new Rectangle(0, 0, _shot.Width, _shot.Height));
             if (_sel.Width < 2 || _sel.Height < 2) return;
+            // Enter или Ctrl+S, пока кнопка мыши ещё нажата: штрих уже виден
+            // на экране, значит, должен попасть и в снимок.
+            EndAnnotation();
+            _drag = DragMode.None;
             CommitText();
             ResultBitmap = Render();
             ForceCopy = forceCopy;
@@ -1161,6 +1316,7 @@ namespace Ssm
                     Btn b = _btns[i];
                     bool hov = (i == _hover);
 
+                    if (b.R.IsEmpty) continue;
                     if (b.Kind == "sep")
                     {
                         using (Pen sp = new Pen(Color.FromArgb(90, 255, 255, 255), 1))

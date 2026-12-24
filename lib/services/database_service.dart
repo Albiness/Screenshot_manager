@@ -1,3 +1,4 @@
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -7,7 +8,34 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/app_settings.dart';
 import '../models/screenshot_item.dart';
 
+/// Загружает SQLite, которая лежит рядом с программой, и возвращает её путь.
+///
+/// Дальше пакет открывает `sqlite3.dll` по имени и получает уже загруженную
+/// библиотеку. Сам sqfliteFfiInit для этого не подходит: при запуске из папки
+/// проекта он берёт копию из кэша Pub. Он остаётся запасным путём там, где
+/// библиотеки рядом нет (тесты), и тогда возвращается null.
+String? loadSqlite({String? executable}) {
+  final bundled = p.join(
+    p.dirname(executable ?? Platform.resolvedExecutable),
+    'sqlite3.dll',
+  );
+  if (Platform.isWindows && File(bundled).existsSync()) {
+    DynamicLibrary.open(bundled);
+    return bundled;
+  }
+  sqfliteFfiInit();
+  return null;
+}
+
 class DatabaseService {
+  /// [supportDirectory] подменяется в тестах, чтобы не трогать базу
+  /// пользователя.
+  DatabaseService({
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  }) : _supportDirectory = supportDirectory;
+
+  final Future<Directory> Function() _supportDirectory;
   Database? _database;
 
   Future<Database> get database async {
@@ -22,9 +50,9 @@ class DatabaseService {
   }
 
   Future<Database> _openDatabase() async {
-    sqfliteFfiInit();
+    loadSqlite();
 
-    final supportDirectory = await getApplicationSupportDirectory();
+    final supportDirectory = await _supportDirectory();
     final databaseDirectory = Directory(
       p.join(supportDirectory.path, 'SmartScreenshotManager', 'database'),
     );

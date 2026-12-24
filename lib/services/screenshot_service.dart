@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'native_capture_script.dart';
+import 'temporary_images.dart';
 
 enum CaptureMode {
   /// Выделение области с редактором (перо, стрелки, мозаика, текст…).
@@ -25,11 +27,21 @@ enum CaptureMode {
 
 enum CaptureStatus { saved, cancelled, failed }
 
-class CaptureResult {
-  const CaptureResult._(this.status, {this.file, this.error});
+/// Что стало с копированием снимка в буфер обмена.
+enum CopyStatus { notRequested, copied, failed }
 
-  const CaptureResult.saved(File file)
-      : this._(CaptureStatus.saved, file: file);
+class CaptureResult {
+  const CaptureResult._(
+    this.status, {
+    this.file,
+    this.error,
+    this.clipboard = CopyStatus.notRequested,
+  });
+
+  const CaptureResult.saved(
+    File file, {
+    CopyStatus clipboard = CopyStatus.notRequested,
+  }) : this._(CaptureStatus.saved, file: file, clipboard: clipboard);
   const CaptureResult.cancelled() : this._(CaptureStatus.cancelled);
   const CaptureResult.failed(String error)
       : this._(CaptureStatus.failed, error: error);
@@ -37,26 +49,86 @@ class CaptureResult {
   final CaptureStatus status;
   final File? file;
   final String? error;
+  final CopyStatus clipboard;
 }
 
 class _NativeResult {
-  const _NativeResult(this.status, [this.detail]);
+  const _NativeResult(
+    this.status, [
+    this.detail,
+    this.clipboard = CopyStatus.notRequested,
+  ]);
 
   final String status; // ok | cancel | error
   final String? detail;
+  final CopyStatus clipboard;
 
   bool get ok => status == 'ok';
   bool get cancelled => status == 'cancel';
+}
+
+typedef NativeProcessStarter = Future<Process> Function(
+  String executable,
+  List<String> arguments,
+  Map<String, String> environment,
+);
+
+Future<Process> _startProcess(
+  String executable,
+  List<String> arguments,
+  Map<String, String> environment,
+) {
+  return Process.start(
+    executable,
+    arguments,
+    environment: environment,
+    includeParentEnvironment: true,
+    runInShell: false,
+  );
 }
 
 /// Захват экрана на Windows. Снимок и выбор области делает отдельный процесс
 /// (см. native_capture_script.dart), а Flutter-окно только прячется на время
 /// съёмки — никаких fullscreen-переключений и тяжёлой работы с PNG в UI.
 class ScreenshotService {
+  /// Параметры нужны тестам: они подменяют процесс съёмки и папки.
+  ScreenshotService({
+    NativeProcessStarter startProcess = _startProcess,
+    Duration processTimeout = const Duration(minutes: 3),
+    Future<Directory> Function() documentsDirectory =
+        getApplicationDocumentsDirectory,
+    Future<Directory> Function() temporaryDirectory = getTemporaryDirectory,
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  })  : _start = startProcess,
+        _processTimeout = processTimeout,
+        _documentsDirectory = documentsDirectory,
+        _temporaryDirectory = temporaryDirectory,
+        _supportDirectory = supportDirectory;
+
+  final NativeProcessStarter _start;
+
+  /// Ограничивает запуск процесса и сохранение, но не работу человека
+  /// в редакторе.
+  final Duration _processTimeout;
+  final Future<Directory> Function() _documentsDirectory;
+  final Future<Directory> Function() _temporaryDirectory;
+  final Future<Directory> Function() _supportDirectory;
+
   String? lastError;
 
+  static final RegExp _temporaryName = RegExp(r'^ssm_text_\d+\.png$');
+
+  /// Временные снимки режима «Текст», которые сейчас используются.
+  final Map<String, RandomAccessFile> _inUse = <String, RandomAccessFile>{};
+
+  /// Удаляет снимки режима «Текст», оставшиеся, если приложение закрыли
+  /// до конца распознавания.
+  Future<void> removeLeftovers() async =>
+      removeLeftoverImages(await _temporaryDirectory(), _temporaryName);
+
   Future<Directory> getScreenshotDirectory() async {
-    final documentsDirectory = await getApplicationDocumentsDirectory();
+    final documentsDirectory = await _documentsDirectory();
     final directory = Directory(
       p.join(documentsDirectory.path, 'SmartScreenshotManager', 'screenshots'),
     );
@@ -86,9 +158,16 @@ class ScreenshotService {
       );
     }
 
-    final output = mode == CaptureMode.text
-        ? await _newTempFile()
-        : await _newScreenshotFile();
+    final File output;
+    try {
+      output = mode == CaptureMode.text
+          ? await _newTempFile()
+          : await _newScreenshotFile();
+    } on FileSystemException catch (error) {
+      lastError = 'Не удалось открыть папку для снимков ${error.path ?? ''}: '
+          '${error.osError?.message ?? error.message}';
+      return CaptureResult.failed(lastError!);
+    }
 
     var hidden = false;
     try {
@@ -122,10 +201,11 @@ class ScreenshotService {
         return CaptureResult.failed(result.detail ?? 'неизвестная ошибка');
       }
       if (!await output.exists() || await output.length() == 0) {
+        await deleteTemporaryFile(output);
         lastError = 'Windows не создала файл снимка.';
         return CaptureResult.failed(lastError!);
       }
-      return CaptureResult.saved(output);
+      return CaptureResult.saved(output, clipboard: result.clipboard);
     } catch (error, stackTrace) {
       debugPrint('Screenshot capture failed: $error\n$stackTrace');
       lastError = error.toString();
@@ -151,6 +231,7 @@ class ScreenshotService {
   Future<void> deleteTemporaryFile(File? file) async {
     if (file == null) return;
     try {
+      await _inUse.remove(file.path)?.close();
       if (await file.exists()) await file.delete();
     } catch (error) {
       debugPrint('Temporary screenshot cleanup failed: $error');
@@ -195,9 +276,10 @@ class ScreenshotService {
     required String mode,
     String? target,
     bool copy = false,
-    Duration timeout = const Duration(minutes: 3),
+    Duration? timeout,
   }) async {
-    final temp = await getTemporaryDirectory();
+    final limit = timeout ?? _processTimeout;
+    final temp = await _temporaryDirectory();
     final resultFile = File(
       p.join(
         temp.path,
@@ -206,9 +288,11 @@ class ScreenshotService {
     );
 
     try {
-      final paths = await NativeCapture.ensureInstalled();
+      final paths = await NativeCapture.ensureInstalled(
+        supportDirectory: await _supportDirectory(),
+      );
 
-      final process = await Process.start(
+      final process = await _start(
         'powershell.exe',
         <String>[
           '-NoLogo',
@@ -222,34 +306,52 @@ class ScreenshotService {
           '-File',
           paths.scriptPath,
         ],
-        environment: <String, String>{
+        <String, String>{
           'SSM_MODE': mode,
           'SSM_OUT': target ?? '',
           'SSM_COPY': copy ? '1' : '0',
           'SSM_RESULT': resultFile.path,
           'SSM_DLL': paths.dllPath,
+          'SSM_PARENT': pid.toString(),
         },
-        includeParentEnvironment: true,
-        runInShell: false,
       );
+
+      var timedOut = false;
+      final finished = Completer<int>();
+      Timer? limitTimer;
+      void startLimit() {
+        limitTimer?.cancel();
+        limitTimer = Timer(limit, () {
+          if (finished.isCompleted) return;
+          timedOut = true;
+          process.kill();
+          finished.complete(-1);
+        });
+      }
+
+      startLimit();
+      unawaited(process.exitCode.then((code) {
+        if (!finished.isCompleted) finished.complete(code);
+      }));
 
       // Обязательно вычитываем потоки, иначе процесс может зависнуть на записи.
       final stderrBuffer = StringBuffer();
       final stderrSub = process.stderr
           .transform(systemEncoding.decoder)
           .listen(stderrBuffer.write);
-      unawaited(process.stdout.drain<void>());
+      final stdoutSub = process.stdout
+          .transform(systemEncoding.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        // Пока человек выделяет и рисует, время не ограничено.
+        if (line == 'ssm:overlay-open') limitTimer?.cancel();
+        if (line == 'ssm:overlay-closed' && !finished.isCompleted) startLimit();
+      });
 
-      var timedOut = false;
-      final exitCode = await process.exitCode.timeout(
-        timeout,
-        onTimeout: () {
-          timedOut = true;
-          process.kill();
-          return -1;
-        },
-      );
+      final exitCode = await finished.future;
+      limitTimer?.cancel();
       await stderrSub.cancel();
+      await stdoutSub.cancel();
 
       String? text;
       if (await resultFile.exists()) {
@@ -257,6 +359,12 @@ class ScreenshotService {
       }
 
       if (text == 'ok') return const _NativeResult('ok');
+      if (text == 'ok:copied') {
+        return const _NativeResult('ok', null, CopyStatus.copied);
+      }
+      if (text == 'ok:copy-failed') {
+        return const _NativeResult('ok', null, CopyStatus.failed);
+      }
       if (text == 'cancel') return const _NativeResult('cancel');
       if (timedOut) {
         return const _NativeResult('error', 'Превышено время ожидания.');
@@ -291,9 +399,22 @@ class ScreenshotService {
     return File(p.join(directory.path, 'screenshot_$stamp.png'));
   }
 
+  /// Создаёт файл и держит его открытым до [deleteTemporaryFile]: удалить его
+  /// в это время нельзя. Открыт он на чтение, чтобы процесс съёмки мог писать.
   Future<File> _newTempFile() async {
-    final directory = await getTemporaryDirectory();
-    final stamp = DateFormat('yyyyMMdd_HHmmss_SSS').format(DateTime.now());
-    return File(p.join(directory.path, 'ssm_text_$stamp.png'));
+    final directory = await _temporaryDirectory();
+    final file = File(
+      p.join(
+        directory.path,
+        'ssm_text_${DateTime.now().microsecondsSinceEpoch}.png',
+      ),
+    );
+    final created = await file.open(mode: FileMode.write);
+    try {
+      _inUse[file.path] = await file.open();
+    } finally {
+      await created.close();
+    }
+    return file;
   }
 }
