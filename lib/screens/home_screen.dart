@@ -16,17 +16,32 @@ import '../widgets/details_panel.dart';
 import '../widgets/screenshot_list_tile.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  /// Сервисы передаются только в тестах, приложение создаёт свои.
+  const HomeScreen({
+    super.key,
+    this.databaseService,
+    this.screenshotService,
+    this.ocrService,
+    this.hotkeyService,
+  });
+
+  final DatabaseService? databaseService;
+  final ScreenshotService? screenshotService;
+  final OcrService? ocrService;
+  final HotkeyService? hotkeyService;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final DatabaseService _databaseService = DatabaseService();
-  final ScreenshotService _screenshotService = ScreenshotService();
-  final OcrService _ocrService = OcrService();
-  final HotkeyService _hotkeyService = HotkeyService();
+  late final DatabaseService _databaseService =
+      widget.databaseService ?? DatabaseService();
+  late final ScreenshotService _screenshotService =
+      widget.screenshotService ?? ScreenshotService();
+  late final OcrService _ocrService = widget.ocrService ?? OcrService();
+  late final HotkeyService _hotkeyService =
+      widget.hotkeyService ?? HotkeyService();
   final TextEditingController _searchController = TextEditingController();
 
   List<ScreenshotItem> _items = <ScreenshotItem>[];
@@ -348,17 +363,35 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
+    final file = File(item.filePath);
     try {
-      final file = File(item.filePath);
       if (await file.exists()) {
         await file.delete();
       }
-    } catch (error) {
-      _showMessage('Не удалось удалить файл: $error');
+    } on FileSystemException catch (error) {
+      // Файл остался на диске — запись нужна, иначе снимок «потеряется».
+      if (await file.exists()) {
+        _showMessage(_deleteErrorText(error));
+        return;
+      }
     }
     await _databaseService.deleteScreenshot(id);
     _selected = null;
     await _loadScreenshots();
+  }
+
+  String _deleteErrorText(FileSystemException error) {
+    switch (error.osError?.errorCode) {
+      case 32: // ERROR_SHARING_VIOLATION
+      case 33: // ERROR_LOCK_VIOLATION
+        return 'Файл занят другой программой. Закройте её и удалите скриншот '
+            'ещё раз.';
+      case 5: // ERROR_ACCESS_DENIED
+        return 'Нет прав на удаление файла. Скриншот оставлен в списке.';
+      default:
+        return 'Не удалось удалить файл, скриншот оставлен в списке: '
+            '${error.osError?.message ?? error.message}';
+    }
   }
 
   Future<void> _openScreenshot(ScreenshotItem item) async {

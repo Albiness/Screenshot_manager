@@ -8,6 +8,14 @@ import '../models/app_settings.dart';
 import '../models/screenshot_item.dart';
 
 class DatabaseService {
+  /// [supportDirectory] подменяется в тестах, чтобы не трогать базу
+  /// пользователя.
+  DatabaseService({
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  }) : _supportDirectory = supportDirectory;
+
+  final Future<Directory> Function() _supportDirectory;
   Database? _database;
 
   Future<Database> get database async {
@@ -24,7 +32,7 @@ class DatabaseService {
   Future<Database> _openDatabase() async {
     sqfliteFfiInit();
 
-    final supportDirectory = await getApplicationSupportDirectory();
+    final supportDirectory = await _supportDirectory();
     final databaseDirectory = Directory(
       p.join(supportDirectory.path, 'SmartScreenshotManager', 'database'),
     );
