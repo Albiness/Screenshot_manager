@@ -104,6 +104,22 @@ void main() {
     }
   });
 
+  test('папку снимков нельзя создать: ошибка понятна, съёмка не начинается',
+      () async {
+    final notFolder = File('${root.path}/file')..writeAsStringSync('');
+    var started = false;
+    final result = await ScreenshotService(
+      documentsDirectory: () async => Directory(notFolder.path),
+      startProcess: (executable, arguments, environment) async {
+        started = true;
+        return FakeProcess();
+      },
+    ).capture(CaptureMode.screen);
+    expect(result.status, CaptureStatus.failed);
+    expect(result.error, contains('Не удалось открыть папку для снимков'));
+    expect(started, isFalse);
+  });
+
   test('отмена выделения не оставляет файлов', () async {
     final result = await service((process, env) async {
       File(env['SSM_RESULT']!).writeAsStringSync('cancel');

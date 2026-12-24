@@ -132,6 +132,42 @@ foreach ($tool in 'Line', 'Pen', 'Rect') {
     ]);
   });
 
+  test('ошибка записи объясняет причину', () async {
+    final output = await native.run(r'''
+$image = New-Image 40 30
+function Try-Save($path) {
+  try { [Ssm.Capture]::Deliver($image, $path, $false) } catch { $_.Exception.GetBaseException().Message }
+}
+Try-Save "$env:SSM_ROOT\missing\a.png"
+# Права меняются только у собственной временной папки теста.
+$denied = (New-Item -ItemType Directory "$env:SSM_ROOT\denied").FullName
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+[void](icacls $denied /deny "${me}:(WD)")
+Try-Save "$denied\a.png"
+[void](icacls $denied /remove:d $me)
+foreach ($code in 0x80070070, 0x80070027) {
+  [Ssm.Output]::Explain((New-Object IO.IOException 'x', ([int]$code)), 'C:\shots\a.png')
+}
+''');
+    final lines = output.split(RegExp(r'\r?\n'));
+    expect(lines[0], contains('Папка для снимков недоступна'));
+    expect(lines[1], contains('Нет прав на запись'));
+    expect(lines[2], contains('Недостаточно места на диске'));
+    expect(lines[3], contains('Недостаточно места на диске'));
+    expect(output, isNot(contains('GDI+')));
+  });
+
+  test('неудачная запись не оставляет обрезанный файл', () async {
+    final output = await native.run(r'''
+$path = "$env:SSM_ROOT\partial.png"
+$full = [Action[IO.Stream]] { param($s) $s.Write((New-Object byte[] 100), 0, 100); throw (New-Object IO.IOException 'x', ([int]0x80070070)) }
+try { [Ssm.Output]::Write($path, $full) } catch { $_.Exception.GetBaseException().Message }
+Test-Path $path
+''');
+    expect(output, contains('Недостаточно места на диске'));
+    expect(output, endsWith('False'));
+  });
+
   test('повреждённая DLL оверлея пересобирается', () async {
     await File(native.paths.dllPath).writeAsString('broken');
     expect(await native.runAppScript(), 'ok');

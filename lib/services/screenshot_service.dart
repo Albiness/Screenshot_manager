@@ -147,9 +147,16 @@ class ScreenshotService {
       );
     }
 
-    final output = mode == CaptureMode.text
-        ? await _newTempFile()
-        : await _newScreenshotFile();
+    final File output;
+    try {
+      output = mode == CaptureMode.text
+          ? await _newTempFile()
+          : await _newScreenshotFile();
+    } on FileSystemException catch (error) {
+      lastError = 'Не удалось открыть папку для снимков ${error.path ?? ''}: '
+          '${error.osError?.message ?? error.message}';
+      return CaptureResult.failed(lastError!);
+    }
 
     var hidden = false;
     try {

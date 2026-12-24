@@ -190,7 +190,8 @@ __CSHARP__
   }
   Write-Result ([string]$result)
 } catch {
-  Write-Result ('error:' + $_.Exception.Message)
+  # Без GetBaseException текст начинался бы с «Exception calling "Run"...».
+  Write-Result ('error:' + $_.Exception.GetBaseException().Message)
 }
 ''';
 
@@ -205,6 +206,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -319,6 +321,51 @@ namespace Ssm
         }
     }
 
+    // Запись PNG. Bitmap.Save(путь) на любую проблему отвечает «A generic
+    // error occurred in GDI+», поэтому файл пишется обычным потоком: он
+    // сообщает настоящую причину.
+    public static class Output
+    {
+        public static void Save(Bitmap bmp, string path)
+        {
+            using (MemoryStream png = new MemoryStream())
+            {
+                bmp.Save(png, ImageFormat.Png);
+                Write(path, delegate(Stream s) { png.WriteTo(s); });
+            }
+        }
+
+        public static void Write(string path, Action<Stream> content)
+        {
+            bool created = false;
+            try
+            {
+                using (FileStream file = new FileStream(path, FileMode.Create, FileAccess.Write))
+                {
+                    created = true;
+                    content(file);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (created) { try { File.Delete(path); } catch (Exception) { } }
+                throw new Exception(Explain(ex, path));
+            }
+        }
+
+        public static string Explain(Exception error, string path)
+        {
+            Exception ex = error.GetBaseException();
+            string folder = Path.GetDirectoryName(path);
+            if (ex is UnauthorizedAccessException) return "Нет прав на запись в папку " + folder;
+            if (ex is DirectoryNotFoundException || ex is DriveNotFoundException) return "Папка для снимков недоступна: " + folder;
+            int code = Marshal.GetHRForException(ex) & 0xFFFF;
+            // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+            if (ex is IOException && (code == 112 || code == 39)) return "Недостаточно места на диске для сохранения снимка";
+            return "Не удалось записать файл: " + ex.Message;
+        }
+    }
+
     public static class Capture
     {
         public static Bitmap Grab(Rectangle r)
@@ -359,7 +406,7 @@ namespace Ssm
         // отказ буфера обмена — не ошибка съёмки, но сказать о нём нужно.
         public static string Deliver(Bitmap bmp, string outPath, bool copy)
         {
-            bmp.Save(outPath, ImageFormat.Png);
+            Output.Save(bmp, outPath);
             if (!copy) return "ok";
             return Clip.SetImage(bmp) ? "ok:copied" : "ok:copy-failed";
         }
