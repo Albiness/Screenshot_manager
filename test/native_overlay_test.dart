@@ -114,6 +114,24 @@ $script:calls = 0
     ]);
   });
 
+  test('незаконченный штрих сохраняется по Enter', () async {
+    final output = await native.run(r'''
+foreach ($tool in 'Line', 'Pen', 'Rect') {
+  $form = New-Overlay 800 600
+  Drag $form 100 100 400 400
+  Set-Tool $form $tool
+  Call $form 'OnMouseDown' @((Mouse 150 150))
+  Call $form 'OnMouseMove' @((Mouse 350 350))
+  Call $form 'OnKeyDown' @((New-Object Windows.Forms.KeyEventArgs ([Windows.Forms.Keys]::Enter)))
+  $pixel = $form.ResultBitmap.GetPixel(50, 50)
+  "$tool $($pixel.G -lt 200)"
+}
+''');
+    expect(output.split(RegExp(r'\r?\n')), <String>[
+      'Line True', 'Pen True', 'Rect True', //
+    ]);
+  });
+
   test('повреждённая DLL оверлея пересобирается', () async {
     await File(native.paths.dllPath).writeAsString('broken');
     expect(await native.runAppScript(), 'ok');

@@ -1121,6 +1121,10 @@ namespace Ssm
             // Страховка: выделение никогда не выходит за пределы снимка.
             _sel = Rectangle.Intersect(_sel, new Rectangle(0, 0, _shot.Width, _shot.Height));
             if (_sel.Width < 2 || _sel.Height < 2) return;
+            // Enter или Ctrl+S, пока кнопка мыши ещё нажата: штрих уже виден
+            // на экране, значит, должен попасть и в снимок.
+            EndAnnotation();
+            _drag = DragMode.None;
             CommitText();
             ResultBitmap = Render();
             ForceCopy = forceCopy;
